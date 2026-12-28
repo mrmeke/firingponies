@@ -40,6 +40,8 @@ feed that supplies prices, but none does today.
 ## About the models
 
 - **None beats the final market.** That is the usual finding, and it is why no profit should be expected.
+- **One early finding did not hold.** In Korea, 2023 to mid-2026, the model added a little to the final odds. In the locked test it
+  no longer did so clearly.
 - **They were tested on the past of the same tracks.** A rule change, a new surface or a smaller field size could make them worse.
 - **Settings were fixed by judgement** and never searched. Better ones may exist, but looking for them on this data would make the
   results less trustworthy.

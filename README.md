@@ -23,7 +23,26 @@ Britain, Ireland, France and South Korea have full programmes. Elsewhere it is m
 The data are not in this repository, because their owners' terms differ. The
 [source register](docs/11-source-register.md) lists each one with its rights.
 
-<!-- results -->
+## What the tests found
+
+Six locked final tests, each scored once, on races no model had seen:
+
+| Racing | Races | Beat the best early forecast? | Beat plain logistic regression? | Beat the final odds? | Return on our top pick |
+|---|---:|---|---|---|---:|
+| South Korea, thoroughbreds | 888 | Yes, past form | Yes | **No** | -16.9% |
+| South Korea, Jeju ponies | 368 | Yes, past form | No clear difference | **No** | -23.4% |
+| France, trotting | 4,338 | Yes, the price 30 minutes before | Yes | **No** | -8.4% |
+| France, flat | 2,219 | Yes, the price 30 minutes before | Yes | **No** | -7.9% |
+| Britain and Ireland, flat | 6,785 | Yes, past form | Yes | **No** | -11.7% |
+| Britain and Ireland, jumps | 3,288 | Yes, past form | Yes | **No** | -16.2% |
+
+- **The forecasts are sound.** When the model says 20%, the horse wins about 20% of the time.
+- **They do not make money.** No strategy that a person could have followed showed a return that is reliably above zero.
+- **The final odds know more than the model.** Adding the model to them gave no measurable improvement in any final test.
+- **Value betting could only be tested in France**, the one place with a price from before the race. It returned -21.1% on
+  trotting and -0.2% on flat racing. The flat figure could truly be anywhere from -18% to +20%, so it shows no edge.
+
+[All results](docs/reports/README.md), with intervals, calibration and every model compared.
 
 ## Start
 

@@ -188,3 +188,16 @@ before any final test:
 
 A direct leak check was also run on the real data: every result from a cut-off day on was scrambled, and none of the
 earlier feature values changed (185,422 French and 35,815 Korean runners).
+
+Made on 28 December 2026 after the development runs and before the final tests. Neither changes a forecast or a bet:
+
+11. **Warnings reworded.** Korean and French withdrawals are recorded, but mostly without their real time, so they count as
+    known an hour before the race. The first reports wrongly said none were recorded. British and Irish reports now say that
+    bets settle at the starting price, and no longer show a takeout comparison that cannot apply to them.
+12. **No setting was tuned.** The development results led to no change in models, inputs or betting rules, so the final tests
+    use exactly what was fixed above.
+
+### The final tests
+
+Each was run once, on 28 December 2026. The French trotting run was stopped by a time limit before it produced any figure, so
+nobody saw a result, and it was started again unchanged. The 2019 month is too short to hold a period back, so it has none.
