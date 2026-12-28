@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..features.builder import LABELS
 from ..notice import NOTICE
 from ..orm import Backtest
+from .pipeline import START_PRICE
 
 NAMES = {
     "equal": "Equal chance",
@@ -81,7 +82,9 @@ def render(b: Backtest) -> str:
             else []
         ),
         f"- Dataset fingerprint: `{b.dataset_fingerprint[:16]}`",
-        f"- Assumed win takeout where no official payout exists: {cfg['takeout']:.0%}",
+        "- Settled at the published starting price, so no takeout is assumed"
+        if START_PRICE in b.warnings
+        else f"- Assumed win takeout where no official payout exists: {cfg['takeout']:.0%}",
     ]
     if final:
         out.append(f"- Look number {cfg['final_look']} at this locked period. Only the first is a clean test.")
@@ -199,7 +202,9 @@ def render(b: Backtest) -> str:
             f"{r['win_rate']:.1%} | {r['expected_win_rate']:.1%} | {_num(r['median_decision_odds'])} → "
             f"{_num(r['median_final_odds'])} | {r['max_drawdown']:,.0f} | {r['bets_for_5_points']:,} |"
         )
-    if any(r.get("roi_by_takeout") for r in b.strategies.values()):
+    # At a starting price the assumed takeout changes nothing, so there is nothing to compare.
+    by_takeout = {k: t for k, r in b.strategies.items() if (t := r.get("roi_by_takeout")) and len(set(t.values())) > 1}
+    if by_takeout:
         out += [
             "",
             "### Return by assumed takeout",
@@ -207,11 +212,8 @@ def render(b: Backtest) -> str:
             "| Strategy | 0% | 15% | 17% | 20% | 22% |",
             "|---|---:|---:|---:|---:|---:|",
         ]
-    for k, r in b.strategies.items():
-        if t := r.get("roi_by_takeout"):
-            out.append(
-                f"| `{k}` | " + " | ".join(_pct(t.get(x)) for x in ("0.00", "0.15", "0.17", "0.20", "0.22")) + " |"
-            )
+    for k, t in by_takeout.items():
+        out.append(f"| `{k}` | " + " | ".join(_pct(t.get(x)) for x in ("0.00", "0.15", "0.17", "0.20", "0.22")) + " |")
     if (top := b.strategies.get("top_pick", {})).get("segments"):
         out += [
             "",

@@ -124,6 +124,18 @@ def validate(
     return run, bt
 
 
+START_PRICE = (
+    "Bets are settled at the published starting price. In Britain and Ireland bookmakers set it, and they may limit or "
+    "refuse bets."
+)
+NO_POOLS = (
+    "The source gives no pool sizes, so races with very small pools cannot be screened out and the effect of a bet on "
+    "its own price is not counted."
+)
+NO_EARLY_ODDS = (
+    "No odds from before the races, only final prices. Value betting cannot be tested, and no strategy that depends on "
+    "a price is shown as achievable."
+)
 NO_SCRATCHES = "No scratches recorded. The field shown is the final field, which slightly flatters every model."
 SCRATCH_TIMES = (
     "Withdrawals are recorded without their real time and count as known an hour before the race. Any later one is "
@@ -146,15 +158,9 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int
     if df["official_win_return"].isna().all() and df["win_pool"].notna().any():
         out.append("No official payouts in the data. Returns are derived from final pools and an assumed takeout rate.")
     elif df["official_win_return"].isna().all():
-        out.append(
-            "Bets are settled at the published starting price. In Britain and Ireland bookmakers set it, and they may "
-            "limit or refuse bets."
-        )
-    if df[["win_pool", "win_paid", "win_turnover"]].isna().all(axis=None):
-        out.append(
-            "The source gives no pool sizes, so races with very small pools cannot be screened out and the effect of a "
-            "bet on its own price is not counted."
-        )
+        out.append(START_PRICE)
+    if START_PRICE not in out and df[["win_pool", "win_paid", "win_turnover"]].isna().all(axis=None):
+        out.append(NO_POOLS)
     if (few := int(df.loc[thin_market(df), "race_id"].nunique())) > 0:
         out.append(
             f"{few:,} races were open to regional or local betting only. The models learn from them, but comparisons "
@@ -163,10 +169,7 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int
     if df["live_odds"].isna().all() and "morning_line" in w.columns:
         out.append("No live odds in the data. Bets are chosen on the morning line, which nobody pays out at.")
     elif df["live_odds"].isna().all():
-        out.append(
-            "No odds from before the races, only final dividends. Value betting cannot be tested, and no strategy that "
-            "depends on a price is shown as achievable."
-        )
+        out.append(NO_EARLY_ODDS)
     if df["jockey_id"].isna().all():
         out.append("No jockeys, trainers or race times. The fundamental model is missing its most useful inputs.")
     if not withdrawn:
