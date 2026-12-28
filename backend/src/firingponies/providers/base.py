@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 
 from ..orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 
@@ -103,6 +104,7 @@ class RunnerRecord:
     odds: list[OddsRecord] = field(default_factory=list)
     pools: list[PoolRecord] = field(default_factory=list)
     sectionals: list[SectionalRecord] = field(default_factory=list)
+    own_distance_yards: int | None = None  # only where this runner went a different distance, as in trotting
 
 
 @dataclass
@@ -235,6 +237,7 @@ class Provider(ABC):
     def __init__(self) -> None:
         self.notes: list[QualityNote] = []  # problems found while parsing
         self.documents: list[tuple[str, bytes]] = []  # (location, payload) for provenance hashing
+        self.files: list[tuple[str, Path]] = []  # the same for large files already in the data folder
 
     def note(self, check_name: str, severity: str, detail: str, affected: int = 1) -> None:
         self.notes.append(QualityNote(check_name, severity, detail, affected))

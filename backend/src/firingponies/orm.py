@@ -229,6 +229,7 @@ class Entry(Base):
     body_weight_kg: Mapped[float | None] = mapped_column(Float)
     body_weight_change_kg: Mapped[float | None] = mapped_column(Float)
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("people.id"))
+    own_distance_yards: Mapped[int | None] = mapped_column(Integer)  # set where it differs from the race distance
     medication: Mapped[str | None] = mapped_column(String(20))
     equipment: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[EntryStatus] = mapped_column(_enum(EntryStatus, "entry_status"), default=EntryStatus.ENTERED)
@@ -249,7 +250,7 @@ class EntryChange(Base):
     __tablename__ = "entry_changes"
     id: Mapped[int] = mapped_column(primary_key=True)
     race_id: Mapped[int] = mapped_column(ForeignKey("races.id", ondelete="CASCADE"), index=True)
-    entry_id: Mapped[int | None] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"))
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), index=True)
     field: Mapped[str] = mapped_column(String(40))
     old_value: Mapped[str | None] = mapped_column(Text)
     new_value: Mapped[str | None] = mapped_column(Text)
@@ -535,7 +536,7 @@ class BacktestBet(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     backtest_id: Mapped[int] = mapped_column(ForeignKey("backtests.id", ondelete="CASCADE"), index=True)
     strategy: Mapped[str] = mapped_column(String(80))
-    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"))
+    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), index=True)
     placed_at: Mapped[datetime] = mapped_column(TS)
     pool_type: Mapped[PoolType] = mapped_column(_enum(PoolType, "pool_type"))
     stake: Mapped[float] = mapped_column(Float)
@@ -589,7 +590,7 @@ class PaperBet(Base):
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True)
-    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id"))
+    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id"), index=True)
     mode: Mapped[str] = mapped_column(String(10), default="paper", server_default="paper")
     pool_type: Mapped[PoolType] = mapped_column(_enum(PoolType, "pool_type"))
     stake: Mapped[float] = mapped_column(MONEY)
@@ -677,7 +678,7 @@ class DataQualityIssue(Base):
     provider: Mapped[str] = mapped_column(String(40))
     check_name: Mapped[str] = mapped_column(String(60), index=True)
     severity: Mapped[str] = mapped_column(String(10))  # info | warning | critical
-    race_id: Mapped[int | None] = mapped_column(ForeignKey("races.id", ondelete="CASCADE"))
+    race_id: Mapped[int | None] = mapped_column(ForeignKey("races.id", ondelete="CASCADE"), index=True)
     affected: Mapped[int] = mapped_column(Integer, default=1)
     detail: Mapped[str] = mapped_column(Text)
     resolved_at: Mapped[datetime | None] = mapped_column(TS)

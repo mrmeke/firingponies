@@ -10,6 +10,8 @@ NAMES = {
     "equal": "Equal chance",
     "record": "Past win record",
     "record_rescaled": "Past win record, rescaled",
+    "early_price": "Price 30 minutes before the race",
+    "early_price_rescaled": "Price 30 minutes before, rescaled",
     "morning_line": "Morning line",
     "morning_line_rescaled": "Morning line, rescaled",
     "final_market": "Final market *(not knowable in time)*",
@@ -33,7 +35,7 @@ def _name(key: str, early: bool = True) -> str:
         return NAMES[key]
     if not early:
         return NAMES[model]
-    return f"{NAMES[model]} ({'no market data' if kind == 'fundamental' else 'with morning line'})"
+    return f"{NAMES[model]} ({'no market data' if kind == 'fundamental' else 'with early price'})"
 
 
 def _num(x: float | None, form: str = ".1f") -> str:
@@ -73,6 +75,11 @@ def render(b: Backtest) -> str:
         "[05-validation-protocol.md](../05-validation-protocol.md).",
         "",
         f"- Scored races: {m['races']:,} across {m['track_days']} track-days, {m['from']} to {m['to']}",
+        *(
+            [f"- Races where every price below exists: {m['races_priced']:,}. Comparisons with a price use only these."]
+            if m["races_priced"] < m["races"]
+            else []
+        ),
         f"- Dataset fingerprint: `{b.dataset_fingerprint[:16]}`",
         f"- Assumed win takeout where no official payout exists: {cfg['takeout']:.0%}",
     ]
@@ -117,16 +124,17 @@ def render(b: Backtest) -> str:
         "",
         "Lower log loss is better. A calibration slope of 1 is ideal; above 1 means too timid, below 1 overconfident.",
         "",
-        "| Model | Log loss | R² vs equal chance | Calibration slope | Calibration error | Top pick wins |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Model | Log loss, priced races | Log loss, all | R² vs equal chance | Calibration slope | Calibration error "
+        "| Top pick wins |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     # Without an early price the two feature sets are the same, so only one is shown.
     shown = {k: r for k, r in m["models"].items() if early or not k.startswith("fundamental:")}
-    for key, r in sorted(shown.items(), key=lambda kv: kv[1]["log_loss"]):
+    for key, r in sorted(shown.items(), key=lambda kv: kv[1]["log_loss_priced"]):
         slope = "n/a" if key == "equal" else f"{r['calibration_slope']:.2f}"
         out.append(
-            f"| {_name(key, early)} | {r['log_loss']:.4f} | {r['r2_vs_equal_chance']:.4f} | {slope} | "
-            f"{r['calibration_error']:.4f} | {r['top_pick_win_rate']:.1%} |"
+            f"| {_name(key, early)} | {r['log_loss_priced']:.4f} | {r['log_loss']:.4f} | "
+            f"{r['r2_vs_equal_chance']:.4f} | {slope} | {r['calibration_error']:.4f} | {r['top_pick_win_rate']:.1%} |"
         )
     out += [
         "",

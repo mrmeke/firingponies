@@ -56,9 +56,11 @@ def speed_figures(df: pd.DataFrame) -> pd.DataFrame:
     d["race_class"] = df["race_class"] if "race_class" in df else None
     d["surface"] = d["surface"].fillna("unknown")
     d["dist"] = (d["distance_yards"] / 110).round()  # half-furlongs
-    d["pace"] = np.log(d["finish_time_s"] / d["distance_yards"])
+    # Trotters in one race may start from different marks, so each is timed over the distance it went.
+    went = df["own_distance_yards"].fillna(df["distance_yards"]) if "own_distance_yards" in df else df["distance_yards"]
+    d["pace"] = np.log(d["finish_time_s"] / went[ok])
     d["known"] = df.loc[ok, "result_known_at"]
-    win = d.loc[d.groupby("race_id")["finish_time_s"].idxmin()].copy()
+    win = d.loc[d.groupby("race_id")["pace"].idxmin()].copy()
 
     base = prior_stats(win, ["surface", "dist"], "pace")
     local = prior_stats(win, ["track_id", "surface", "dist"], "pace")
@@ -86,7 +88,7 @@ def speed_figures(df: pd.DataFrame) -> pd.DataFrame:
 
     per_race = ["base_par", "par", "variant", "class_variant", "se", "par_races", "variant_se", "variant_races"]
     m = d.merge(win[["race_id", *per_race]], on="race_id", how="left").set_index(d.index)
-    out.loc[ok, "raw_speed"] = d["distance_yards"] * 0.9144 / d["finish_time_s"]  # metres per second
+    out.loc[ok, "raw_speed"] = 0.9144 / np.exp(d["pace"])  # metres per second
     out.loc[ok, "distance_adjusted"] = 100 - POINTS * (m["pace"] - m["base_par"])
     out.loc[ok, "track_adjusted"] = 100 - POINTS * (m["pace"] - m["par"])
     out.loc[ok, "figure"] = 100 - POINTS * (m["pace"] - m["par"] - m["variant"])

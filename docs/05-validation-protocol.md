@@ -127,6 +127,25 @@ needs a price at decision time, so it is **not run**. Only `top_pick` and `bench
 `lookahead_edge` and `bench_final_favourite` use final odds and are labelled not achievable. Bets settle at the
 official win dividend, assuming a stake too small to move the pool.
 
+### France, Britain and Ireland
+
+**Added on 28 December 2026, before any model was run on them.** Same models, features and questions as Korea.
+
+| | France | Britain and Ireland |
+|---|---|---|
+| Races | From January 2022. Trotting is primary; flat is second | From January 2021. Flat is primary; jumps is second |
+| Price before the race | PMU reference price with its own timestamp, usually 30 minutes before | None. The starting price is fixed at the off |
+| Locked final test | From 1 October 2025 | From 1 April 2026 |
+| Settlement | Official PMU win dividend | Starting price, a bookmakers' price rather than a pool |
+
+France races every day, so models start after 365 race days and are refitted every 90, each on the latest 15,000
+races. This is the same "a year, then each quarter" rule as Korea.
+
+France is the only source with a genuine price from before the race, so it is the only fair test of value betting:
+**bet when ensemble chance x reference price exceeds 1.20, and settle at the official dividend.** The benchmark there
+is the reference price itself, rescaled. Races without a full set of reference prices are left out of that
+comparison, because falling back to equal chances would flatter the model.
+
 ## Changes since first commit
 
 All four were made **after** seeing the first real-data results. None changes a model, a feature or a
@@ -150,3 +169,5 @@ Made with the second protocol, before its first run:
 5. The ensemble went from four models to eight: ranking, hierarchical, XGBoost and
    CatBoost were added. Random forest uses 120 trees on half samples, for speed.
 6. The 2019 results are rerun with the new ratings as inputs, so they replace the first reports.
+7. Comparisons with a price now use only races where every runner had that price. This makes the 2019 test against
+   the morning line slightly harder for the model.

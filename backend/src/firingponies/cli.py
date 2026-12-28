@@ -73,6 +73,26 @@ def load_kra_copy(archive: Path) -> None:
     typer.echo(f"Saved to {out}. Next: fp ingest kra_copy")
 
 
+@app.command("load-france")
+def load_france(archive: Path) -> None:
+    """Index the French racing archive (raw.tar.gz) in the data folder. The archive itself is not needed after."""
+    from .providers.pmu_history import unpack
+
+    typer.echo(f"{unpack(archive):,} records indexed. Next: fp ingest pmu_history --since 2022-01-01")
+
+
+@app.command("load-world")
+def load_world(parquet: Path) -> None:
+    """Copy the world results file (raceform.parquet) into the data folder."""
+    import shutil
+
+    from .providers.world_results import folder
+
+    folder().mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(parquet, folder() / "raceform.parquet")
+    typer.echo("Saved. Next: fp ingest world_results --since 2021-01-01")
+
+
 Meets = Annotated[str, typer.Option(help="1 Seoul, 2 Jeju, 3 Busan-Gyeongnam, 4 Yeongcheon")]
 
 
@@ -186,8 +206,15 @@ def price_check(provider: str, out: Path) -> None:
 
 
 @app.command()
-def ingest(provider: str) -> None:
-    """Load every race a provider has, then run data-quality checks."""
+def ingest(
+    provider: str,
+    since: Annotated[str | None, typer.Option(help="First day, YYYY-MM-DD")] = None,
+    until: Annotated[str | None, typer.Option(help="Day to stop before, YYYY-MM-DD")] = None,
+) -> None:
+    """Load every race a provider has, or those in a period, then run data-quality checks."""
+    from datetime import UTC, datetime
+
+    from .clock import real_now
     from .db import session_scope
     from .ingest.quality import run_checks
     from .ingest.service import counts, ingest_races
@@ -197,35 +224,60 @@ def ingest(provider: str) -> None:
     p = get_provider(provider)
     if not isinstance(p, RaceProvider):
         raise typer.BadParameter(f"{provider} does not supply races")
+    if since is None:
+        with session_scope() as s:
+            n = ingest_races(s, p)
+    else:
+        # Three months at a time, each saved on its own, so an interruption loses little.
+        n, lo = 0, datetime.fromisoformat(since).replace(tzinfo=UTC)
+        end = datetime.fromisoformat(until).replace(tzinfo=UTC) if until else real_now()
+        while lo < end:
+            y, m = divmod(lo.year * 12 + lo.month + 2, 12)
+            hi = min(datetime(y, m + 1, 1, tzinfo=UTC), end)
+            with session_scope() as s:
+                n += ingest_races(s, get_provider(provider), lo, hi)
+            typer.echo(f"{lo:%Y-%m-%d} to {hi:%Y-%m-%d}: {n:,} races so far")
+            lo = hi
     with session_scope() as s:
-        n, issues, stored = ingest_races(s, p), run_checks(s), counts(s)
+        issues, stored = run_checks(s), counts(s)
     # Print after the commit, so a closed pipe cannot roll the load back.
     typer.echo(f"{n} races read. Stored: {stored}")
     typer.echo(f"Open data-quality issues: {issues}")
 
 
 @app.command()
-def validate(breed: str = "thoroughbred", provider: str | None = None, takeout: float | None = None) -> None:
+def validate(
+    breed: str = "thoroughbred",
+    provider: str | None = None,
+    takeout: float | None = None,
+    discipline: Annotated[str | None, typer.Option(help="For example jumps")] = None,
+    country: Annotated[str | None, typer.Option(help="Three-letter codes, comma separated")] = None,
+) -> None:
     """Run the walk-forward protocol and save the model run, predictions and backtest."""
-    _validate(breed, provider, takeout, final=False)
+    _validate(breed, provider, takeout, False, discipline, country)
 
 
 @app.command("final-test")
 def final_test(
-    breed: str, provider: str, sure: Annotated[bool, typer.Option("--yes", help="Use up a look at the final test")]
+    breed: str,
+    provider: str,
+    sure: Annotated[bool, typer.Option("--yes", help="Use up a look at the final test")] = False,
+    discipline: str | None = None,
+    country: str | None = None,
 ) -> None:
     """Score the locked final test period. Do this once, after every choice is made: each look is counted."""
     if not sure:
         raise typer.BadParameter("pass --yes to confirm")
-    _validate(breed, provider, None, final=True)
+    _validate(breed, provider, None, True, discipline, country)
 
 
-def _validate(breed: str, provider: str | None, takeout: float | None, final: bool) -> None:
+def _validate(breed, provider, takeout, final, discipline, country) -> None:
     from .backtest.pipeline import validate as run
     from .db import session_scope
 
     with session_scope() as s:
-        model, bt = run(s, breed, provider, takeout, final=final)
+        countries = country.split(",") if country else None
+        model, bt = run(s, breed, provider, takeout, final=final, discipline=discipline, countries=countries)
         lines = [f"Model run {model.id}, backtest {bt.id}: {bt.name}", *(f"  warning: {w}" for w in bt.warnings)]
     typer.echo("\n".join([*lines, NOTICE]))
 

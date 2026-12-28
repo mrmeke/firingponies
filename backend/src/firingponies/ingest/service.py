@@ -68,14 +68,15 @@ def _unique(rows: Iterable[dict], *keys: str) -> list[dict]:
 
 
 def record_documents(s: Session, provider: Provider) -> None:
-    for location, payload in provider.documents:
-        digest, stored_as = raw.save(provider.key, payload)
+    kept = [(loc, *raw.save(provider.key, payload), len(payload)) for loc, payload in provider.documents]
+    kept += [(loc, *raw.adopt(path)) for loc, path in provider.files]
+    for location, digest, stored_as, size in kept:
         row = {
             "provider": provider.key,
             "location": location,
             "sha256": digest,
             "stored_as": stored_as,
-            "bytes": len(payload),
+            "bytes": size,
             "fetched_at": real_now(),
         }
         _upsert(s, RawDocument, [row], ["provider", "sha256"], update=False)
@@ -270,6 +271,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
             "official_rating": h.official_rating,
             "body_weight_kg": h.body_weight_kg,
             "body_weight_change_kg": h.body_weight_change_kg,
+            "own_distance_yards": h.own_distance_yards,
             "medication": h.medication,
             "equipment": h.equipment,
             "status": EntryStatus.SCRATCHED if h.scratched_at else EntryStatus.ENTERED,

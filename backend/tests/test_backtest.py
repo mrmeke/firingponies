@@ -71,6 +71,23 @@ def test_races_without_an_early_price_are_judged_against_past_form(unpriced):
     assert "roi_by_takeout" not in out["edge_flat"]
 
 
+def test_a_price_from_before_the_race_becomes_the_benchmark_and_can_be_bet():
+    d = make(days=30, races_per_day=36, horses=300, seed=7)
+    d["live_odds"], d["ml_odds"] = d["ml_odds"], np.nan
+    d["final_price"], d["win_pool"] = (0.8 / (d["win_pool"] / 50_000)).clip(lower=1), np.nan
+    unpriced = d["race_id"].isin(d["race_id"].unique()[::5])
+    d.loc[unpriced, "live_odds"] = np.nan
+    r = wf.run(d, wf.Protocol(min_train_days=10, refit_every=5, min_stack_blocks=1))
+    m = r.metrics
+    assert m["baseline"] == "early_price_rescaled"
+    # Races without the price are scored, but not used to claim a win over the price.
+    assert m["comparisons"]["prerace:ensemble vs early_price_rescaled"]["races"] == m["races_priced"] < m["races"]
+    edge = run_all(r.predictions, d)
+    bets = edge["ledgers"]["edge_flat"]
+    assert len(bets) and (bets["p_model"] * bets["decision_odds"] > 1.2).all()
+    assert not bets["race_id"].isin(d.loc[unpriced, "race_id"]).any()
+
+
 def test_blocks_cover_every_later_day_once_and_the_final_test_starts_its_own():
     days = np.array([pd.Timestamp("2026-01-01").date() + pd.Timedelta(days=i) for i in range(50)])
     dev = wf.blocks(days, wf.Protocol(min_train_days=10, refit_every=15))

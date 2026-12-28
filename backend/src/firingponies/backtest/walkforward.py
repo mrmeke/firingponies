@@ -36,6 +36,7 @@ class Protocol:
     refit_every: int = 1  # race days per block
     min_stack_blocks: int = 3  # out-of-sample blocks before the ensemble is scored
     stack_races: int = 3000  # latest out-of-sample races used to weight the ensemble
+    train_races: int = 15_000  # latest races used to fit a model; older racing says less and costs time
     final_from: date | None = None  # first day of the locked final test
     stage: str = "development"  # or "final"
     jobs: int = 4
@@ -43,7 +44,10 @@ class Protocol:
     @classmethod
     def for_length(cls, race_days: int, **kw) -> Protocol:
         """Fixed by the amount of data alone, so it cannot be adjusted to suit a result."""
-        if race_days >= 400:  # about a year to start, then a refit each quarter
+        # About a year to start, then a refit each quarter. Korea races three days a week, France every day.
+        if race_days >= 1000:
+            return cls(min_train_days=365, refit_every=90, **kw)
+        if race_days >= 400:
             return cls(min_train_days=150, refit_every=40, **kw)
         if race_days >= 120:
             return cls(min_train_days=60, refit_every=20, **kw)
@@ -111,13 +115,17 @@ def _implied(odds: np.ndarray, g: Groups, fallback: np.ndarray) -> np.ndarray:
 
 
 def benchmarks(df: pd.DataFrame, record: pd.Series) -> pd.DataFrame:
-    """Forecasts that need no model: equal chances, each horse's own past record, and prices where they exist."""
+    """Forecasts that need no model: equal chances, each horse's own past record, and prices where they exist.
+
+    A race without a full set of prices falls back to equal chances, and a ``has_`` column says so.
+    """
     g = Groups(df["race_id"].to_numpy())
     equal = 1 / g.spread(g.sizes)
     out = {"equal": equal, "record": record.to_numpy(float)}
-    priced = df["ml_odds"].notna().groupby(df["race_id"]).transform("all")
-    if priced.mean() >= ENOUGH_PRICES:
-        out["morning_line"] = _implied(df["ml_odds"].to_numpy(float), g, equal)
+    for name, column in (("morning_line", "ml_odds"), ("early_price", "live_odds")):
+        priced = df[column].notna().groupby(df["race_id"]).transform("all").to_numpy()
+        if priced.mean() >= ENOUGH_PRICES:
+            out[name], out[f"has_{name}"] = _implied(df[column].to_numpy(float), g, equal), priced
     pool = df["win_pool"].to_numpy(float)
     total = g.spread(g.sum(pool))
     has_pool = np.isfinite(total) & (total > 0)
@@ -127,6 +135,7 @@ def benchmarks(df: pd.DataFrame, record: pd.Series) -> pd.DataFrame:
     if (has_pool | np.isfinite(book)).mean() >= ENOUGH_PRICES:
         by_odds = np.where(np.isfinite(book), q / book, equal)
         out["final_market"] = np.where(has_pool, pool / np.where(has_pool, total, 1), by_odds)
+        out["has_final_market"] = has_pool | np.isfinite(book)
     return pd.DataFrame(out, index=df.index)
 
 
@@ -172,6 +181,7 @@ def run(df: pd.DataFrame, protocol: Protocol | None = None) -> WalkForward:
         test = np.flatnonzero((code >= first) & (code < last))
         start = df["decision_time"].iloc[test].min()
         train = training_rows(df, start)
+        train = train[np.isin(race[train], pd.unique(race[train])[-protocol.train_races :])]
         assert df["result_known_at"].iloc[train].max() < start
         folds.append({"rows": test, "start": start, "first": first})
         for kind in fitted:
@@ -195,7 +205,7 @@ def run(df: pd.DataFrame, protocol: Protocol | None = None) -> WalkForward:
     P = pd.DataFrame({c: np.concatenate([f[c] for f in folds]) for c in base}, index=rows)
     marks = benchmarks(df, fs.record)
     P = P.join(marks)
-    priced = [c for c in marks if c != "equal"]
+    priced = [c for c in marks if c != "equal" and not c.startswith("has_")]
     live = ~df["late_scratch"].to_numpy()
     known_at = df["result_known_at"]
 
@@ -290,33 +300,51 @@ def evaluate(pred: pd.DataFrame, columns: list[str]) -> dict:
     first = d.iloc[g.starts]
     cluster = (first["track_id"].astype(str) + "|" + first["race_date"].astype(str)).to_numpy()
     # The strongest forecast that was available before the race without any model.
-    baseline = "morning_line_rescaled" if "morning_line_rescaled" in columns else "record_rescaled"
+    order = ("early_price_rescaled", "morning_line_rescaled", "record_rescaled")
+    baseline = next(c for c in order if c in columns)
     losses, out = {}, {}
-    for c in [baseline, *[m for m in columns if m != baseline]]:
-        out[c], losses[c] = score(g.normalise(d[c].to_numpy(float)), race, won, cluster, losses.get(baseline))
+    for c in columns:
+        out[c], losses[c] = score(g.normalise(d[c].to_numpy(float)), race, won, cluster)
+
+    def with_price(*names: str) -> np.ndarray:
+        """Races where every price named really existed. Judging a price where it is missing flatters the model."""
+        ok = np.ones(g.count, bool)
+        for c in names:
+            flag = f"has_{c.removesuffix('_rescaled')}"
+            if flag in first:
+                ok &= first[flag].to_numpy(bool)
+        return ok
 
     def compare(a: str, b: str) -> dict:
-        gain = losses[a] - losses[b]
-        lo, hi = cluster_bootstrap(gain, cluster)
-        return {"diff": float(gain.mean()), "low": lo, "high": hi}
+        ok = with_price(a, b)
+        gain = (losses[a] - losses[b])[ok]
+        lo, hi = cluster_bootstrap(gain, cluster[ok])
+        return {"diff": float(gain.mean()), "low": lo, "high": hi, "races": int(ok.sum())}
+
+    common = with_price(*columns)
+    for c in columns:
+        out[c]["log_loss_priced"] = float(losses[c][common].mean())
+        if c != baseline:
+            out[c]["vs_baseline"] = compare(c, baseline)
 
     ours = "prerace:ensemble"
     pairs = [(ours, baseline), (ours, "prerace:logistic")]
-    pairs += [(ours, c) for c in ("morning_line", "final_market") if c in columns]
+    pairs += [(ours, c) for c in ("early_price", "morning_line", "final_market") if c in columns]
     pairs += [("market_blend", "final_market_rescaled")] if "market_blend" in columns else []
     # Does each more complex model earn its place against plain logistic regression?
     simple = {m: compare(f"prerace:{m}", "prerace:logistic") for m in MODEL_NAMES if m != "logistic"}
 
     segments = {}
-    diff = losses[ours] - losses[baseline]
+    ok = with_price(baseline)
+    diff, seen, days = (losses[ours] - losses[baseline])[ok], first[ok], cluster[ok]
     for name, fn in SEGMENTS.items():
-        labels = fn(first)
+        labels = fn(seen)
         if labels is None:
             continue
         labels, rows = labels.to_numpy(), []
         for v in np.unique(labels):
             m = labels == v
-            lo, hi = cluster_bootstrap(diff[m], cluster[m]) if m.sum() >= 30 else (None, None)
+            lo, hi = cluster_bootstrap(diff[m], days[m]) if m.sum() >= 30 else (None, None)
             rows.append({"value": str(v), "races": int(m.sum()), "diff": float(diff[m].mean()), "low": lo, "high": hi})
         segments[name] = sorted(rows, key=lambda r: -r["races"])
 
@@ -338,6 +366,7 @@ def evaluate(pred: pd.DataFrame, columns: list[str]) -> dict:
         "straight": straight,
         "rank_correlation": float(rho.mean()),
         "races": g.count,
+        "races_priced": int(common.sum()),
         "track_days": int(len(np.unique(cluster))),
         "from": str(d["race_date"].min()),
         "to": str(d["race_date"].max()),

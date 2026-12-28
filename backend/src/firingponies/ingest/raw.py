@@ -28,6 +28,14 @@ def save(provider: str, payload: bytes) -> tuple[str, str]:
     return digest, str(rel)
 
 
+def adopt(path: Path) -> tuple[str, str, int]:
+    """Hash a large file that already sits in the data folder and make it read-only, instead of copying it."""
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    path.chmod(0o444)
+    return digest, str(path.relative_to(get_settings().data_dir)), path.stat().st_size
+
+
 def load(stored_as: str) -> bytes:
     """Read a payload back and check it still matches its name."""
     payload = gzip.decompress((root() / stored_as).read_bytes())

@@ -18,7 +18,13 @@ from . import simulator, walkforward
 MIN_RACES = 30
 
 # First day of each source's locked final test. Fixed on 28 December 2026, before any model was run on the source.
-FINAL_FROM = {"kra": date(2026, 7, 1)}
+FINAL_FROM = {
+    "kra": date(2026, 7, 1),
+    "pmu_history": date(2025, 10, 1),
+    "world_results": date(2026, 4, 1),
+}
+# The kind of racing a breed is assumed to mean unless another is asked for.
+USUAL = {"thoroughbred": "thoroughbred", "trotter": "harness"}
 # Share of the win pool kept back. Used only where a race has no official payout.
 TAKEOUT = {"kra": 0.20}
 
@@ -43,14 +49,16 @@ def validate(
     takeout: float | None = None,
     protocol: walkforward.Protocol | None = None,
     final: bool = False,
+    discipline: str | None = None,
+    countries: list[str] | None = None,
 ) -> tuple[ModelRun, Backtest]:
     """``final=True`` scores the locked test period. Every use is counted and shown in the report."""
     cut = FINAL_FROM.get(provider)
     if final and cut is None:
         raise ValueError(f"{provider or 'this selection'} has no locked final test: too little data to spare one")
     takeout = TAKEOUT.get(provider, 0.17) if takeout is None else takeout
-    everything = load_frame(s, provider)
-    df = everything[everything["breed"] == breed].reset_index(drop=True)
+    discipline = discipline or USUAL.get(breed)
+    df = load_frame(s, provider, breed, discipline, countries)
     if df["race_id"].nunique() < MIN_RACES:
         raise ValueError(f"only {df['race_id'].nunique()} {breed} races are stored")
     if protocol is None:
@@ -64,18 +72,24 @@ def validate(
             Backtest.config["stage"].astext == "final",
             Backtest.config["breed"].astext == breed,
             Backtest.config["provider"].astext == provider,
+            Backtest.config["discipline"].astext == str(discipline),
+            Backtest.config["countries"].astext == str(countries),
         )
     )
     cfg = simulator.SimConfig(rules=PoolRules(takeout=takeout))
     sim = simulator.run_all(w.predictions, df, cfg)
     mark = fingerprint(df)
+    where = "/".join(countries) if countries else {"kra": "KOR", "pmu_history": "FRA"}.get(provider, provider or "all")
+    label = f"{where} {'jumps' if discipline == 'jumps' else breed}"
     config = {
         "breed": breed,
+        "discipline": str(discipline),
+        "countries": str(countries),
         "provider": provider,
         "protocol": {**asdict(protocol), "final_from": str(cut) if cut else None},
         "stage": protocol.stage,
         "final_look": look if final else None,
-        "early_prices": "morning_line" in w.columns,
+        "early_prices": bool({"morning_line", "early_price"} & set(w.columns)),
         "importance": w.importance,
         "baseline": w.metrics["baseline"],
         "features": {k: w.features.columns(k) for k in walkforward.FEATURE_SETS},
@@ -85,7 +99,7 @@ def validate(
         "gammas": w.gammas,
     }
     run = ModelRun(
-        name=f"ensemble/{breed}",
+        name=f"ensemble/{label}",
         train_from=df["post_time"].min(),
         train_until=w.predictions["decision_time"].max(),
         dataset_fingerprint=mark,
@@ -97,7 +111,7 @@ def validate(
     _save_predictions(s, run.id, w.predictions)
 
     bt = Backtest(
-        name=f"{breed} {'final test' if final else 'walk-forward'}, {w.metrics['from']} to {w.metrics['to']}",
+        name=f"{label}, {'final test' if final else 'walk-forward'}, {w.metrics['from']} to {w.metrics['to']}",
         dataset_fingerprint=mark,
         config=_clean({**config, "model_run_id": run.id, "takeout": takeout, "eligible_races": sim["eligible_races"]}),
         model_metrics=_clean(w.metrics),
@@ -140,7 +154,7 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int
 
 def _save_predictions(s: Session, run_id: int, d: pd.DataFrame) -> None:
     parts = [f"prerace:{m}" for m in walkforward.MODEL_NAMES]
-    extra = [c for c in ("fundamental:ensemble", "morning_line", "record_rescaled") if c in d]
+    extra = [c for c in ("fundamental:ensemble", "morning_line", "early_price", "record_rescaled") if c in d]
     rows = [
         {
             "model_run_id": run_id,

@@ -12,9 +12,11 @@ from .kra import KraProvider
 from .kra_copy import KraCopyProvider
 from .nws import NwsProvider
 from .ohenery import OheneryProvider
+from .pmu_history import PmuHistoryProvider
 from .regional_index import RegionalIndexProvider
 from .rss import RssProvider
 from .triple_crown import TripleCrownProvider
+from .world_results import WorldResultsProvider
 
 ADAPTERS: dict[str, type[Provider]] = {
     p.key: p
@@ -24,6 +26,8 @@ ADAPTERS: dict[str, type[Provider]] = {
         RegionalIndexProvider,
         KraProvider,
         KraCopyProvider,
+        PmuHistoryProvider,
+        WorldResultsProvider,
         CsvBundleProvider,
         NwsProvider,
         RssProvider,
