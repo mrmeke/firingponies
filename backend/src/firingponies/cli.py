@@ -73,6 +73,71 @@ def load_kra_copy(archive: Path) -> None:
     typer.echo(f"Saved to {out}. Next: fp ingest kra_copy")
 
 
+@app.command("sources")
+def sources(out: Annotated[Path | None, typer.Option(help="Also write the register as a page")] = None) -> None:
+    """Store the source and licensing register."""
+    from .db import session_scope
+    from .ingest.register import render, store
+
+    with session_scope() as s:
+        n = store(s)
+        if out:
+            out.write_text(render(s))
+    typer.echo(f"{n} sources in the register.")
+
+
+@app.command("ratings")
+def ratings(provider: str | None = None, files: bool = True) -> None:
+    """Rate every run held. Recent ratings go to the database, the full history to Parquet files."""
+    from .config import get_settings
+    from .db import session_scope
+    from .ratings.store import groups, rate
+
+    folder = get_settings().data_dir / "exports" / "ratings" if files else None
+    with session_scope() as s:
+        todo = [g for g in groups(s) if provider in (None, g[0])]
+    for g in todo:
+        with session_scope() as s:
+            n = rate(s, *g, folder)
+        typer.echo(f"{'/'.join(g)}: " + ", ".join(f"{v:,} {k.replace('_', ' ')}" for k, v in n.items()))
+
+
+@app.command("export")
+def export_all(folder: Path | None = None) -> None:
+    """Write every table to CSV and Parquet, and all of them to one DuckDB file."""
+    from .config import get_settings
+    from .db import session_scope
+    from .exports import export
+
+    out = folder or get_settings().data_dir / "exports"
+    with session_scope() as s:
+        for name, n in export(s, out).items():
+            typer.echo(f"{name}: {n:,}")
+    typer.echo(f"Written to {out}. Most sources do not allow these files to be passed on.")
+
+
+@app.command("coverage")
+def coverage(out: Annotated[Path | None, typer.Option(help="Write the report here")] = None) -> None:
+    """Report what is held: races, runners, places, dates and how full each field is."""
+    from .db import session_scope
+    from .ingest.coverage import render
+
+    with session_scope() as s:
+        page = render(s)
+    if out:
+        out.write_text(page)
+    typer.echo(page if not out else f"Written to {out}")
+
+
+@app.command("dictionary")
+def dictionary(out: Path) -> None:
+    """Write the data dictionary."""
+    from .dictionary import render
+
+    out.write_text(render())
+    typer.echo(f"Written to {out}")
+
+
 @app.command("load-france")
 def load_france(archive: Path) -> None:
     """Index the French racing archive (raw.tar.gz) in the data folder. The archive itself is not needed after."""
@@ -210,6 +275,7 @@ def ingest(
     provider: str,
     since: Annotated[str | None, typer.Option(help="First day, YYYY-MM-DD")] = None,
     until: Annotated[str | None, typer.Option(help="Day to stop before, YYYY-MM-DD")] = None,
+    abroad: Annotated[bool, typer.Option(help="world_results only: leave out Britain and Ireland")] = False,
 ) -> None:
     """Load every race a provider has, or those in a period, then run data-quality checks."""
     from datetime import UTC, datetime
@@ -220,13 +286,20 @@ def ingest(
     from .ingest.service import counts, ingest_races
     from .providers.base import RaceProvider
     from .providers.registry import get_provider
+    from .providers.world_results import WorldResultsProvider
 
-    p = get_provider(provider)
+    p = get_provider(provider)  # refuses a source that is switched off or not acknowledged
     if not isinstance(p, RaceProvider):
         raise typer.BadParameter(f"{provider} does not supply races")
+    if abroad and provider != "world_results":
+        raise typer.BadParameter("--abroad applies to world_results only")
+
+    def source():
+        return WorldResultsProvider(abroad_only=True) if abroad else get_provider(provider)
+
     if since is None:
         with session_scope() as s:
-            n = ingest_races(s, p)
+            n = ingest_races(s, source())
     else:
         # Three months at a time, each saved on its own, so an interruption loses little.
         n, lo = 0, datetime.fromisoformat(since).replace(tzinfo=UTC)
@@ -235,7 +308,7 @@ def ingest(
             y, m = divmod(lo.year * 12 + lo.month + 2, 12)
             hi = min(datetime(y, m + 1, 1, tzinfo=UTC), end)
             with session_scope() as s:
-                n += ingest_races(s, get_provider(provider), lo, hi)
+                n += ingest_races(s, source(), lo, hi)
             typer.echo(f"{lo:%Y-%m-%d} to {hi:%Y-%m-%d}: {n:,} races so far")
             lo = hi
     with session_scope() as s:

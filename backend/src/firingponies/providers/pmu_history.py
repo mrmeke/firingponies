@@ -143,7 +143,7 @@ def _runner(p: dict, post: datetime, trot: bool, metres: int, known: datetime) -
         own_distance_yards=round(own * METRE) if own and own != metres else None,
         jockey_id=driver.upper() or None, jockey_name=driver or None,
         trainer_id=trainer.upper() or None, trainer_name=trainer or None,
-        owner_id=(p.get("proprietaire") or "").strip().upper()[:120] or None,
+        owner_id=(p.get("proprietaire") or "").strip().upper()[:80] or None,
         owner_name=(p.get("proprietaire") or "").strip()[:120] or None,
         sire=names[2] or None, dam=names[1] or None, damsire=(p.get("nomPereMere") or "").strip().upper() or None,
         scratched_at=post - timedelta(hours=1) if out else None,

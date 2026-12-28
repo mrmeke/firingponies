@@ -13,20 +13,23 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from ..clock import now
+from ..ingest import register
 from ..market import odds as odds_math
 from ..market.pools import win_odds_from_pool
 from ..market.settlement import rules_for
-from ..ml.montecarlo import summarise
+from ..ml.montecarlo import expected_rank, summarise
 from ..orm import (
     BacktestBet,
     Entry,
     EntryChange,
     EntryStatus,
     Horse,
+    Meeting,
     ModelRun,
     NewsItem,
     OddsKind,
     OddsSnapshot,
+    OwnRating,
     PoolSnapshot,
     PoolType,
     Prediction,
@@ -34,32 +37,87 @@ from ..orm import (
     RaceStatus,
     Rating,
 )
+from ..providers.registry import describe_all
+
+FILTERS = {
+    "country": "t.country = :country",
+    "track_id": "r.track_id = :track_id",
+    "discipline": "r.discipline = :discipline",
+    "surface": "r.surface = :surface",
+    "race_class": "r.race_class = :race_class",
+    "min_yards": "r.distance_yards >= :min_yards",
+    "max_yards": "r.distance_yards <= :max_yards",
+}
 
 
-def calendar(s: Session, start: date, days: int) -> list[dict]:
+def _where(filters: dict) -> tuple[str, dict]:
+    used = {k: v for k, v in filters.items() if v not in (None, "")}
+    return "".join(f" AND {FILTERS[k]}" for k in used), used
+
+
+def filter_options(s: Session) -> dict:
+    """What the filters can be set to: only values that occur."""
+
+    def values(sql: str) -> list:
+        return [r[0] for r in s.execute(text(sql))]
+
+    tracks = s.execute(
+        text(
+            """SELECT t.id, t.name, t.country, count(*) FROM tracks t JOIN races r ON r.track_id = t.id
+               GROUP BY t.id ORDER BY t.country NULLS LAST, t.name"""
+        )
+    )
+    return {
+        "countries": values("SELECT DISTINCT country FROM tracks WHERE country IS NOT NULL ORDER BY 1"),
+        "tracks": [{"id": i, "name": n, "country": c, "races": k} for i, n, c, k in tracks],
+        "disciplines": values("SELECT DISTINCT discipline FROM races ORDER BY 1"),
+        "surfaces": values("SELECT DISTINCT surface FROM races WHERE surface IS NOT NULL ORDER BY 1"),
+        "classes": values(
+            "SELECT race_class FROM races WHERE race_class IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 60"
+        ),
+    }
+
+
+def nearest_days(s: Session, day: date, filters: dict) -> dict:
+    """The closest race days before and after, so a filter with nothing today can point somewhere useful."""
+    where, args = _where(filters)
+    row = s.execute(
+        text(
+            f"""SELECT max(r.race_date) FILTER (WHERE r.race_date < :day),
+                       min(r.race_date) FILTER (WHERE r.race_date > :day)
+                FROM races r JOIN tracks t ON t.id = r.track_id WHERE r.known_at <= :now{where}"""
+        ),
+        {"day": day, "now": now(), **args},
+    ).one()
+    return {"previous": row[0].isoformat() if row[0] else None, "next": row[1].isoformat() if row[1] else None}
+
+
+def calendar(s: Session, start: date, days: int, **filters) -> list[dict]:
+    where, args = _where(filters)
     rows = s.execute(
         text(
-            """SELECT r.race_date, t.id, t.name, count(*) AS races, min(r.post_time), max(r.post_time),
+            f"""SELECT r.race_date, t.id, t.name, t.country, count(*) AS races, min(r.post_time), max(r.post_time),
                       sum((SELECT count(*) FROM entries e WHERE e.race_id = r.id AND e.status = 'entered')) AS runners,
-                      array_agg(DISTINCT r.breed)
+                      array_agg(DISTINCT r.discipline)
                FROM races r JOIN tracks t ON t.id = r.track_id
-               WHERE r.race_date >= :a AND r.race_date < :b AND r.known_at <= :now
-               GROUP BY 1, 2, 3 ORDER BY 1, 5"""
+               WHERE r.race_date >= :a AND r.race_date < :b AND r.known_at <= :now{where}
+               GROUP BY 1, 2, 3, 4 ORDER BY 1, 6"""
         ),
-        {"a": start, "b": start + timedelta(days=days), "now": now()},
+        {"a": start, "b": start + timedelta(days=days), "now": now(), **args},
     )
     return [
         {
             "date": d.isoformat(),
             "track_id": tid,
             "track": name,
+            "country": country,
             "races": n,
             "first_post": first.isoformat(),
             "last_post": last.isoformat(),
             "runners": int(runners or 0),
-            "breeds": breeds,
+            "disciplines": kinds,
         }
-        for d, tid, name, n, first, last, runners, breeds in rows
+        for d, tid, name, country, n, first, last, runners, kinds in rows
     ]
 
 
@@ -68,7 +126,7 @@ def date_range(s: Session) -> dict:
     return {"first": lo.isoformat() if lo else None, "last": hi.isoformat() if hi else None}
 
 
-def race_list(s: Session, day: date, track_id: int | None = None) -> list[dict]:
+def race_list(s: Session, day: date, **filters) -> list[dict]:
     t = now()
     q = (
         select(Race)
@@ -76,8 +134,13 @@ def race_list(s: Session, day: date, track_id: int | None = None) -> list[dict]:
         .where(Race.race_date == day, Race.known_at <= t)
         .order_by(Race.post_time, Race.id)
     )
-    if track_id:
-        q = q.where(Race.track_id == track_id)
+    where, args = _where(filters)
+    if where:
+        found = s.scalars(
+            text(f"SELECT r.id FROM races r JOIN tracks t ON t.id = r.track_id WHERE r.race_date = :day{where}"),
+            {"day": day, **args},
+        ).all()
+        q = q.where(Race.id.in_(found))
     return [_race_head(r, t) for r in s.scalars(q)]
 
 
@@ -89,16 +152,24 @@ def _race_head(r: Race, t: datetime) -> dict:
         "id": r.id,
         "track_id": r.track_id,
         "track": r.track.name,
+        "country": r.track.country,
         "date": r.race_date.isoformat(),
         "race_number": r.race_number,
         "post_time": r.post_time.isoformat(),
         "timezone_uncertain": r.timezone_uncertain,
         "breed": r.breed,
+        "discipline": r.discipline.value,
+        "coverage": r.coverage.value,
         "surface": r.surface,
         "distance_yards": r.distance_yards,
         "going": r.going,
         "race_class": r.race_class,
+        "class_level": r.class_level,
+        "restrictions": r.restrictions,
         "purse": r.purse,
+        "first_prize": r.first_prize,
+        "currency": r.currency,
+        "actual_start": r.actual_start.isoformat() if r.actual_start and r.actual_start <= t else None,
         "runners": sum(e.status is EntryStatus.ENTERED or not _gone(e, t) for e in r.entries),
         "status": status,
         "open": status == "scheduled" and r.post_time > t,
@@ -180,6 +251,15 @@ def race_detail(s: Session, race_id: int) -> dict | None:
         select(Rating).where(Rating.race_id == race_id, Rating.known_at <= t).order_by(Rating.source, Rating.metric)
     ):
         ratings.setdefault(x.entry_id, []).append(_rating(x))
+    own: dict[int, dict] = {}
+    for x in s.scalars(select(OwnRating).where(OwnRating.entry_id.in_(ids), OwnRating.known_at <= max(t, r.post_time))):
+        if x.stage == "prerace" or x.known_at <= t:
+            own.setdefault(x.entry_id, {}).setdefault(x.stage, {})[x.metric] = {
+                "value": x.value,
+                "se": x.std_error,
+                "n": x.sample_size,
+            }
+    ranks = _expected_ranks(preds, active)
     show_results = any(e.result and e.result.known_at <= t for e in r.entries)
 
     runners = []
@@ -198,10 +278,20 @@ def race_detail(s: Session, race_id: int) -> dict | None:
                 "age": e.age,
                 "sex": e.sex,
                 "weight_lbs": e.weight_lbs,
+                "official_rating": e.official_rating,
+                "body_weight_kg": e.body_weight_kg,
+                "body_weight_change_kg": e.body_weight_change_kg,
+                "sire": e.horse.sire,
                 "medication": e.medication,
                 "equipment": e.equipment,
                 "jockey": e.jockey.name if e.jockey else None,
+                "jockey_id": e.jockey_id,
                 "trainer": e.trainer.name if e.trainer else None,
+                "trainer_id": e.trainer_id,
+                "own_ratings": own.get(e.id, {}).get("prerace", {}),
+                "run_ratings": own.get(e.id, {}).get("performance", {}),
+                "expected_rank": ranks.get(e.id),
+                "completeness": _completeness(e, r),
                 "morning_line": ml.decimal_odds if ml else None,
                 "live_odds": lv.decimal_odds if lv else None,
                 "live_odds_at": lv.captured_at.isoformat() if lv else None,
@@ -221,6 +311,9 @@ def race_detail(s: Session, race_id: int) -> dict | None:
                 "edge": odds_math.edge(p.p_win, price.decimal_odds) if p and price else None,
                 "edge_basis": price.kind.value if p and price else None,
                 "finish": res.finish_position if res else None,
+                "outcome": res.outcome if res else None,
+                "finish_time_s": res.finish_time_s if res else None,
+                "beaten_lengths": res.beaten_lengths if res else None,
                 "has_result": res is not None,
                 "ratings": ratings.get(e.id, []),
             }
@@ -237,6 +330,7 @@ def race_detail(s: Session, race_id: int) -> dict | None:
     )
     return {
         **_race_head(r, t),
+        "weather": s.scalar(select(Meeting.weather).where(Meeting.id == r.meeting_id)) if r.meeting_id else None,
         "entries": runners,
         "race_ratings": ratings.get(None, []),
         "scratched": scratched,
@@ -260,6 +354,24 @@ def race_detail(s: Session, race_id: int) -> dict | None:
         "prediction_pending": preview,
         "morning_line_imputed_time": any(o.captured_at_imputed for o in snaps),
     }
+
+
+# What a full racecard has. A field a source never carries still counts as missing: that is the point.
+CARD_FIELDS = ("post_position", "age", "sex", "weight_lbs", "jockey_id", "trainer_id")
+RACE_FIELDS = ("surface", "distance_yards", "going", "race_class")
+
+
+def _completeness(e: Entry, r: Race) -> float:
+    have = [getattr(e, f) is not None for f in CARD_FIELDS] + [getattr(r, f) is not None for f in RACE_FIELDS]
+    return sum(have) / len(have)
+
+
+def _expected_ranks(preds: dict, active: list[Entry]) -> dict[int, float]:
+    """Average finishing position the model implies."""
+    if not preds or any(e.id not in preds for e in active) or len(active) < 2:
+        return {}
+    p = np.array([preds[e.id].p_win for e in active])
+    return {e.id: float(v) for e, v in zip(active, expected_rank(p / p.sum()), strict=True)}
 
 
 def _rating(x: Rating) -> dict:
@@ -381,36 +493,117 @@ def horse_detail(s: Session, horse_id: int) -> dict | None:
         select(Entry)
         .join(Race)
         .where(Entry.horse_id == horse_id, Race.known_at <= t)
-        .options(joinedload(Entry.race).joinedload(Race.track), joinedload(Entry.result))
+        .options(
+            joinedload(Entry.race).joinedload(Race.track),
+            joinedload(Entry.result),
+            joinedload(Entry.jockey),
+            joinedload(Entry.trainer),
+        )
         .order_by(Race.post_time)
     ).all()
+    ids = [e.id for e in rows]
+    ratings: dict[int, dict] = {}
+    for x in s.scalars(select(OwnRating).where(OwnRating.entry_id.in_(ids), OwnRating.known_at <= t)):
+        if x.stage == "performance":
+            ratings.setdefault(x.entry_id, {})[x.metric] = {"value": x.value, "se": x.std_error, "n": x.sample_size}
+    published: dict[int, list[dict]] = {}
+    for x in s.scalars(select(Rating).where(Rating.entry_id.in_(ids), Rating.known_at <= t)):
+        published.setdefault(x.entry_id, []).append(_rating(x))
+    prices = {
+        (i, k): v
+        for i, k, v in s.execute(
+            select(OddsSnapshot.entry_id, OddsSnapshot.kind, OddsSnapshot.decimal_odds)
+            .where(OddsSnapshot.entry_id.in_(ids), OddsSnapshot.captured_at <= t)
+            .order_by(OddsSnapshot.captured_at)
+        )
+    }
+    sizes = dict(
+        s.execute(
+            select(Entry.race_id, func.count(Entry.id))
+            .where(Entry.race_id.in_([e.race_id for e in rows]), Entry.status == EntryStatus.ENTERED)
+            .group_by(Entry.race_id)
+        ).all()
+    )
     starts = []
     for e in rows:
-        d = race_detail(s, e.race_id)
-        me = next((x for x in d["entries"] if x["entry_id"] == e.id), None)
-        if me is None:
+        r = e.race
+        if _gone(e, t) or r.status is RaceStatus.CANCELLED:
             continue
+        res = e.result if e.result and e.result.known_at <= t else None
         starts.append(
             {
-                "race_id": e.race_id,
-                "date": e.race.race_date.isoformat(),
-                "track": e.race.track.name,
-                "race_number": e.race.race_number,
-                "surface": e.race.surface,
-                "distance_yards": e.race.distance_yards,
-                "field_size": d["runners"],
+                "race_id": r.id,
+                "date": r.race_date.isoformat(),
+                "track": r.track.name,
+                "country": r.track.country,
+                "race_number": r.race_number,
+                "discipline": r.discipline.value,
+                "coverage": r.coverage.value,
+                "surface": r.surface,
+                "distance_yards": r.distance_yards,
+                "going": r.going,
+                "race_class": r.race_class,
+                "field_size": sizes.get(r.id),
                 "post_position": e.post_position,
                 "weight_lbs": e.weight_lbs,
-                "finish": me["finish"],
-                "has_result": me["has_result"],
-                "finish_time_s": e.result.finish_time_s if e.result and me["has_result"] else None,
-                "p_morning_line": me["p_morning_line"],
-                "p_final": me["p_final"],
-                "p_win": me["p_win"],
-                "ratings": me["ratings"],
+                "official_rating": e.official_rating,
+                "jockey": e.jockey.name if e.jockey else None,
+                "trainer": e.trainer.name if e.trainer else None,
+                "finish": res.finish_position if res else None,
+                "outcome": res.outcome if res else None,
+                "has_result": res is not None,
+                "finish_time_s": res.finish_time_s if res else None,
+                "morning_line": prices.get((e.id, OddsKind.MORNING_LINE)),
+                "early_price": prices.get((e.id, OddsKind.INDICATIVE)),
+                "final_price": prices.get((e.id, OddsKind.FINAL)) if res else None,
+                "own_ratings": ratings.get(e.id, {}),
+                "ratings": published.get(e.id, []),
             }
         )
-    return {"id": h.id, "name": h.name, "sire": h.sire, "dam": h.dam, "damsire": h.damsire, "starts": starts}
+    return {
+        "id": h.id,
+        "name": h.name,
+        "sire": h.sire,
+        "dam": h.dam,
+        "damsire": h.damsire,
+        "birth_year": h.birth_year,
+        "starts": starts,
+    }
+
+
+def people(s: Session, role: str, country: str | None, discipline: str | None, days: int, limit: int) -> list[dict]:
+    """Jockeys or trainers over a recent period, with what their mounts' field sizes would give by chance."""
+    column = {"jockey": "e.jockey_id", "trainer": "e.trainer_id"}[role]
+    where, args = _where({"country": country, "discipline": discipline})
+    rows = s.execute(
+        text(
+            f"""SELECT p.id, p.name, count(*) AS starts, count(*) FILTER (WHERE x.finish_position = 1) AS wins,
+                       count(*) FILTER (WHERE x.finish_position <= 3) AS top_three, sum(1.0 / f.n) AS expected,
+                       max(r.race_date) AS last
+                FROM races r JOIN tracks t ON t.id = r.track_id
+                JOIN LATERAL (SELECT count(*) AS n FROM entries q WHERE q.race_id = r.id AND q.status = 'entered') f
+                  ON f.n > 0
+                JOIN entries e ON e.race_id = r.id AND e.status = 'entered'
+                JOIN results x ON x.entry_id = e.id AND x.known_at <= :now
+                JOIN people p ON p.id = {column}
+                WHERE r.status = 'official' AND r.coverage = 'complete' AND r.race_date > :since{where}
+                GROUP BY p.id ORDER BY wins DESC, starts LIMIT :limit"""
+        ),
+        {"now": now(), "since": now().date() - timedelta(days=days), "limit": limit, **args},
+    )
+    return [
+        {
+            "id": i,
+            "name": n,
+            "starts": k,
+            "wins": w,
+            "top_three": three,
+            "win_rate": w / k,
+            "expected_wins": float(ev),
+            "last_ride": last.isoformat(),
+        }
+        for i, n, k, w, three, ev, last in rows
+    ]
 
 
 def search_horses(s: Session, term: str) -> list[dict]:
@@ -514,3 +707,32 @@ def backtest_bets(s: Session, backtest_id: int, strategy: str, limit: int) -> li
         }
         for b, name, r in s.execute(q)
     ]
+
+
+def source_status(s: Session) -> list[dict]:
+    """Every source: whether it is switched on, what it has given us, and when it last did."""
+    active = {p["key"]: p for p in describe_all()}
+    held = {
+        k: (n, last)
+        for k, n, last in s.execute(text("SELECT provider, count(*), max(race_date) FROM races GROUP BY 1"))
+    }
+    fetched = dict(s.execute(text("SELECT provider, max(fetched_at) FROM raw_documents GROUP BY 1")).all())
+    # Races from the public Korean copy are filed under KRA until the official download replaces them.
+    if "kra" in held and "kra" not in fetched:
+        held["kra_copy"] = held.pop("kra")
+    out = []
+    for r in register.rows():
+        n, last = held.get(r["key"], (0, None))
+        p = active.get(r["key"], {})
+        at = fetched.get(r["key"])
+        out.append(
+            {
+                **r,
+                "status_label": register.STATUSES[r["status"]],
+                "switched_on": bool(p.get("active")),
+                "races": n,
+                "last_race": last.isoformat() if last else None,
+                "last_fetched": at.isoformat() if at else None,
+            }
+        )
+    return out

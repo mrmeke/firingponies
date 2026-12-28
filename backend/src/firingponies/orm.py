@@ -639,7 +639,7 @@ class DataSource(Base):
     restrictions: Mapped[str | None] = mapped_column(Text)
     reliability: Mapped[int | None] = mapped_column(Integer)  # 1 poor to 5 official
     reliability_reason: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(20))  # loaded | needs_key | needs_network | needs_export | rejected
+    status: Mapped[str] = mapped_column(String(20))  # see ingest/register.py
     status_detail: Mapped[str | None] = mapped_column(Text)
     authorisation: Mapped[str | None] = mapped_column(Text)
 

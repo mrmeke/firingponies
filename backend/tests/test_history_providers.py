@@ -176,6 +176,23 @@ def test_a_missing_runner_means_the_field_is_not_complete():
     assert field_is_complete(world_results.build_race([row(1), row(2), row(3, pos="PU", time="-", ovr_btn="-")]))
 
 
+def test_after_the_country_tags_stop_a_course_is_looked_up_never_assumed_british():
+    late = date(2025, 11, 1)
+    known = {"Sha Tin": {"HK"}, "York": {""}, "Churchill Downs": {"USA"}, "Newcastle": {"", "AUS"}, "Auteuil": {"FR"}}
+
+    def build(course, **kw):
+        return world_results.build_race([row(n, course, date=late, race_name="Plate", **kw) for n in (1, 2, 3)], known)
+
+    assert build("Sha Tin").track_country == "HKG" and build("York").track_country == "GBR"
+    assert build("Newcastle").track_country == "GBR" and build("Newcastle", **{"class": None}).track_country == "AUS"
+    assert build("Auteuil") is None  # French races come from their own source
+    assert build("Nowhere Park") is None
+    # The all-weather tag is attached to dirt tracks abroad, so it proves nothing there.
+    assert (
+        build("Churchill Downs (AW)").surface is None and build("Churchill Downs (AW)").track_name == "Churchill Downs"
+    )
+
+
 def test_a_race_number_used_twice_gives_two_races():
     a = world_results.build_race([row(n) for n in (1, 2, 3)])
     b = world_results.build_race([row(n, "Cork (IRE)", date=date(2025, 8, 1)) for n in (1, 2, 3)])
@@ -196,6 +213,7 @@ def test_world_file_loads_and_leaves_out_proprietary_ratings(s, tmp_path):
     con.execute(f"COPY t TO '{f}' (FORMAT parquet)")
     p = WorldResultsProvider(f)
     races = list(p.fetch_races())
+    assert not list(WorldResultsProvider(f, abroad_only=True).fetch_races())
     assert len(races) == 2 and not any(x in repr(races) for x in ("777", "888", "SECRET"))
     assert ingest_races(s, WorldResultsProvider(f)) == 2
     assert len(s.scalars(select(Entry).join(Race).where(Race.provider == "world_results")).all()) == 6

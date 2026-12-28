@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import date, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -14,6 +14,7 @@ from .. import __version__
 from ..clock import is_replay, now, real_now
 from ..config import get_settings
 from ..db import get_session
+from ..ingest import coverage
 from ..notice import NOTICE
 from ..orm import (
     AuditLog,
@@ -47,9 +48,24 @@ def require_key(x_api_key: Annotated[str | None, Header()] = None) -> str:
 
 
 # Providers that can supply races still to be run. The research files cannot.
-LIVE_PROVIDERS = {"csv_bundle"}
+LIVE_PROVIDERS = {"csv_bundle", "kra"}
 
 Actor = Annotated[str, Depends(require_key)]
+
+
+def race_filter(
+    country: Annotated[str | None, Query(max_length=3)] = None,
+    track_id: int | None = None,
+    discipline: str | None = None,
+    surface: str | None = None,
+    race_class: str | None = None,
+    min_yards: Annotated[int | None, Query(ge=0)] = None,
+    max_yards: Annotated[int | None, Query(ge=0)] = None,
+) -> dict:
+    return dict(locals())
+
+
+Filter = Annotated[dict, Depends(race_filter)]
 
 app = FastAPI(
     title="Firing Ponies",
@@ -89,15 +105,26 @@ def meta(s: Db) -> dict:
 
 
 @app.get("/calendar")
-def calendar(s: Db, start: date | None = None, days: Annotated[int, Query(ge=1, le=60)] = 7) -> list[dict]:
+def calendar(s: Db, f: Filter, start: date | None = None, days: Annotated[int, Query(ge=1, le=60)] = 7) -> list[dict]:
     # Race days are filed by local evening, so an American card can sit a UTC day behind the clock.
     first = start or (now() - timedelta(hours=8)).date()
-    return queries.calendar(s, first, days)
+    return queries.calendar(s, first, days, **f)
 
 
 @app.get("/races")
-def races(s: Db, day: date, track_id: int | None = None) -> list[dict]:
-    return queries.race_list(s, day, track_id)
+def races(s: Db, f: Filter, day: date) -> list[dict]:
+    return queries.race_list(s, day, **f)
+
+
+@app.get("/days")
+def days(s: Db, f: Filter, day: date) -> dict:
+    """The race days either side of this one that match the filters."""
+    return queries.nearest_days(s, day, f)
+
+
+@app.get("/filters")
+def filter_options(s: Db) -> dict:
+    return cache.cached("filters", 600, lambda: queries.filter_options(s))
 
 
 @app.get("/races/{race_id}")
@@ -129,6 +156,19 @@ def horse(s: Db, horse_id: int) -> dict:
     if (d := queries.horse_detail(s, horse_id)) is None:
         raise HTTPException(404, "Horse not found.")
     return d
+
+
+@app.get("/people")
+def people(
+    s: Db,
+    role: Literal["jockey", "trainer"] = "jockey",
+    country: str | None = None,
+    discipline: str | None = None,
+    days: Annotated[int, Query(ge=7, le=1500)] = 365,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[dict]:
+    key = f"people:{role}:{country}:{discipline}:{days}:{limit}:{now().date()}"
+    return cache.cached(key, 900, lambda: queries.people(s, role, country, discipline, days, limit))
 
 
 @app.get("/market/moves")
@@ -402,6 +442,17 @@ def quality(s: Db, include_resolved: bool = False) -> list[dict]:
         }
         for i in sorted(rows, key=lambda i: order.get(i.severity, 3))
     ]
+
+
+@app.get("/coverage")
+def data_coverage(s: Db) -> dict:
+    """Totals, and how full each field is by source."""
+    return cache.cached("coverage", 1800, lambda: {"summary": coverage.summary(s), "fields": coverage.fields(s)})
+
+
+@app.get("/sources")
+def sources(s: Db) -> list[dict]:
+    return cache.cached("sources", 300, lambda: queries.source_status(s))
 
 
 @app.get("/providers")

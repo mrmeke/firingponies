@@ -49,6 +49,25 @@ CHECKS = [
         "Races without a verified complete field. Kept as history, never used for models or backtests.",
     ),
     Check(
+        "result_missing",
+        "warning",
+        """SELECT provider, count(*), min(external_id) FROM races
+           WHERE status = 'scheduled' AND post_time < now() - interval '3 days' GROUP BY 1""",
+        "Past races whose result never arrived. Excluded from modelling.",
+    ),
+    Check(
+        "implausible_final_book",
+        "warning",
+        """SELECT provider, count(*), min(external_id) FROM (
+             SELECT r.provider, r.external_id, sum(1 / o.decimal_odds) AS book
+             FROM races r JOIN entries e ON e.race_id = r.id
+             JOIN odds_snapshots o ON o.entry_id = e.id AND o.kind = 'final'
+             WHERE e.status = 'entered' AND r.status = 'official' AND r.coverage = 'complete'
+             GROUP BY r.id HAVING count(*) >= 5) q
+           WHERE book NOT BETWEEN 0.95 AND 1.8 GROUP BY 1""",
+        "Final prices whose implied chances sum outside 95% to 180%. Some prices are missing or wrong.",
+    ),
+    Check(
         "same_race_from_two_sources",
         "warning",
         """SELECT a.provider || ' + ' || b.provider, count(DISTINCT a.id), min(a.external_id)
@@ -67,8 +86,10 @@ CHECKS = [
         "warning",
         """SELECT r.provider, count(DISTINCT r.id), min(r.external_id) FROM races r JOIN entries e ON e.race_id = r.id
            WHERE e.status = 'entered' AND r.coverage = 'complete' AND NOT EXISTS (
-             SELECT 1 FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line') GROUP BY 1""",
-        "Races where at least one runner has no morning line.",
+             SELECT 1 FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line')
+             AND EXISTS (SELECT 1 FROM odds_snapshots o2 JOIN entries e2 ON e2.id = o2.entry_id
+                         WHERE e2.race_id = r.id AND o2.kind = 'morning_line') GROUP BY 1""",
+        "Races where some runners have a morning line and at least one does not.",
     ),
     Check(
         "implausible_morning_line_book",
