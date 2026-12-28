@@ -244,6 +244,7 @@ def place_bet(
         pool_type=pool_type,
         stake=stake,
         placed_at=t,
+        recorded_at=real_now(),
         odds_at_placement=price.decimal_odds if price and pool_type is PoolType.WIN else None,
         odds_kind_at_placement=price.kind.value if price and pool_type is PoolType.WIN else None,
         p_model=p_model,

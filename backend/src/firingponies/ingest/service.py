@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Iterable, Iterator
 from itertools import batched
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -214,7 +214,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         for r in races
         for h in r.runners
     ]
-    _log_changes(s, key, entry_rows)
+    _merge_with_stored(s, key, entry_rows)
     entry_ids = {
         (rid, hid): i
         for i, rid, hid in _upsert(
@@ -305,13 +305,18 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
     if sectionals:
         _upsert(s, Sectional, sectionals, ["entry_id", "call_index"])
     if payouts:
+        # A corrected result can name a new winner, so the declared set replaces the old one.
+        s.execute(delete(Payout).where(Payout.race_id.in_({p["race_id"] for p in payouts})))
         _upsert(s, Payout, payouts, ["race_id", "pool_type", "combination"])
     if ratings:
         _upsert(s, Rating, ratings, ["race_id", "entry_id", "source", "metric"])
 
 
-def _log_changes(s: Session, key: str, rows: list[dict]) -> None:
-    """Record what changed on a card since we last saw it, before the upsert overwrites it."""
+def _merge_with_stored(s: Session, key: str, rows: list[dict]) -> None:
+    """Record what changed on a card since we last saw it, before the upsert overwrites it.
+
+    A feed that lags behind must not undo what we know: a scratch stands, and a blank never replaces a value.
+    """
     race_ids = {r["race_id"] for r in rows}
     existing = {(e.race_id, e.horse_id): e for e in s.scalars(select(Entry).where(Entry.race_id.in_(race_ids)))}
     for r in rows:
@@ -330,9 +335,13 @@ def _log_changes(s: Session, key: str, rows: list[dict]) -> None:
                     source=key,
                 )
             )
+        if old.status is EntryStatus.SCRATCHED and not r["scratched_at"]:
+            r["status"], r["scratched_at"] = old.status, old.scratched_at
         for f in TRACKED_FIELDS:
             before, after = getattr(old, f), r[f]
-            if before != after and after is not None:
+            if after is None:
+                r[f] = before
+            elif before != after:
                 s.add(
                     EntryChange(
                         race_id=r["race_id"],

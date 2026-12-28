@@ -27,11 +27,12 @@ class Claim:
 
 # (category, polarity, pattern). More specific patterns first.
 _PATTERNS: list[tuple[str, int, re.Pattern]] = [
-    ("scratch", -1, re.compile(rf"{_NAME}\s+(?:has\s+)?(?:will not|won't|not)\s+(?:be\s+)?(?:scratch(?:ed)?)")),
+    ("scratch", -1, re.compile(rf"{_NAME}\s+(?:has\s+)?(?:will not|won't|not)\s+(?:be(?:en)?\s+)?(?:scratch(?:ed)?)")),
     ("scratch", 1, re.compile(rf"{_NAME}\s+(?:(?:has|have)\s+been|is|was)?\s*(?:a\s+(?:late|vet|veterinary)\s+)?(?:scratch(?:ed|es)?|withdrawn)\b")),
     ("scratch", 1, re.compile(rf"{_NAME}\s+(?:is\s+)?(?:out of|will miss|to miss|to skip|will skip|ruled out of|off)\s+(?:the\s+)?[A-Z]")),
     ("scratch", -1, re.compile(rf"{_NAME}\s+(?:is\s+)?(?:confirmed (?:for|to run)|will run|on track for|remains on course for|a go for|cleared to run)\b")),
-    ("injury", 1, re.compile(rf"{_NAME}\s+(?:\w+\s+)?(?:injured|sidelined|fractur\w+|euthani[sz]ed|undergoes surgery|suffers\b[^.]*\b(?:injury|fracture))")),
+    ("injury", -1, re.compile(rf"{_NAME}\s+(?:\w+\s+)?(?:not|no longer|never)\s+(?:\w+\s+)?(?:injured|sidelined)")),
+    ("injury", 1, re.compile(rf"{_NAME}\s+(?:\w+\s+){{0,3}}(?:injured|sidelined|fractur\w+|euthani[sz]ed|undergoes surgery|suffers\b[^.]*\b(?:injury|fracture))")),
     ("retirement", 1, re.compile(rf"{_NAME}\s+(?:(?:has been|is)\s+)?retired\b(?!\s+jockey)")),
     ("jockey_change", 1, re.compile(rf"{_NAME}\s+(?:replaces|to replace|picks up (?:the )?mount|takes over(?: the mount)?|named to ride|will ride)\b")),
     ("equipment", 1, re.compile(rf"{_NAME}\s+(?:adds|to add|gets|removes|to remove|will wear)\s+(?:the\s+)?(?:blinkers|hood|cheekpieces|tongue tie)")),

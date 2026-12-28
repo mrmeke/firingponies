@@ -54,9 +54,11 @@ def settle_entry(s: Session, entry_id: int, pool: PoolType, stake: float, at: da
     race = s.get(
         Race, entry.race_id, options=[selectinload(Race.entries).joinedload(Entry.result), joinedload(Race.track)]
     )
-    scratched = entry.status is EntryStatus.SCRATCHED and entry.scratched_at and entry.scratched_at <= at
-    if scratched or race.status is RaceStatus.CANCELLED:
+    if race.status is RaceStatus.CANCELLED:
         return Outcome(BetStatus.REFUNDED, stake, "refund")
+    if entry.status is EntryStatus.SCRATCHED:
+        announced = entry.scratched_at is None or entry.scratched_at <= at
+        return Outcome(BetStatus.REFUNDED, stake, "refund") if announced else None
 
     runners = [e for e in race.entries if e.status is EntryStatus.ENTERED]
     known = [e for e in runners if e.result and e.result.known_at <= at]
