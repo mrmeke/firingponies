@@ -45,7 +45,8 @@ class PoliteClient:
         self.requests = 0
         self._last: float | None = None
 
-    def get(self, url: str, params: dict | None = None) -> httpx.Response:
+    def get(self, url: str, params: dict | None = None, accept_errors: bool = False) -> httpx.Response:
+        """``accept_errors`` returns a refusal that came with an explanation, so the caller can read it."""
         for attempt in range(1, self.attempts + 1):
             if self.max_requests is not None and self.requests >= self.max_requests:
                 raise QuotaExhausted(f"stopped after {self.requests} requests, the limit set for this run")
@@ -57,8 +58,9 @@ class PoliteClient:
             except httpx.TransportError as exc:
                 problem = type(exc).__name__
             else:
-                if r.status_code not in RETRY_STATUS:
-                    if r.is_error:
+                explained = accept_errors and r.is_client_error and bool(r.content)
+                if r.status_code not in RETRY_STATUS or explained:
+                    if r.is_error and not explained:
                         raise SourceError(redact(f"HTTP {r.status_code} from {r.url}"))
                     return r
                 problem, wait = f"HTTP {r.status_code}", self._retry_after(r)

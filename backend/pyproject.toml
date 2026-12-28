@@ -22,6 +22,11 @@ dependencies = [
   "scipy>=1.14",
   "scikit-learn>=1.10",
   "lightgbm>=4.5",
+  "xgboost-cpu>=3.5.0",
+  "catboost>=1.2.10",
+  "pyarrow>=27.0.0",
+  "duckdb>=2.0.1",
+  "zstandard>=0.26.0",
 ]
 
 [dependency-groups]

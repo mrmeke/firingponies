@@ -166,6 +166,7 @@ class RaceRecord:
     race_class: str | None = None
     class_level: float | None = None
     purse: float | None = None
+    first_prize: float | None = None
     status: RaceStatus = RaceStatus.SCHEDULED
     result_known_at: datetime | None = None
     result_known_at_imputed: bool = False
@@ -228,6 +229,7 @@ class Provider(ABC):
     name: str
     capabilities: frozenset[Capability]
     licence: Licence
+    writes_as: str | None = None  # store races under another provider, for a stand-in that it will replace
     identity: str | None = None  # providers that share an identity share horses, people and tracks
 
     def __init__(self) -> None:

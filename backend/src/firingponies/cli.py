@@ -9,7 +9,11 @@ import typer
 
 from .notice import NOTICE
 
-app = typer.Typer(no_args_is_help=True, help=f"Horse-racing research platform. Paper betting only.\n\n{NOTICE}")
+app = typer.Typer(
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    help=f"Horse-racing research platform. Paper betting only.\n\n{NOTICE}",
+)
 
 
 @app.command()
@@ -48,6 +52,121 @@ def load_pack(archive: Path) -> None:
     from .providers.regional_index import unpack
 
     typer.echo(f"Saved to {unpack(archive)}")
+
+
+@app.command("load-kra-copy")
+def load_kra_copy(archive: Path) -> None:
+    """Unpack the public copy of KRA open data (horseai.sqlite.zst) into the data folder."""
+    import shutil
+
+    import zstandard
+
+    from .providers.kra_copy import ARCHIVE, path
+
+    out = path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(archive, out.with_name(ARCHIVE))
+    with archive.open("rb") as src, out.open("wb") as dst:
+        zstandard.ZstdDecompressor().copy_stream(src, dst)
+    if out.read_bytes()[:16] != b"SQLite format 3\x00":
+        raise typer.BadParameter("this is not the expected database")
+    typer.echo(f"Saved to {out}. Next: fp ingest kra_copy")
+
+
+Meets = Annotated[str, typer.Option(help="1 Seoul, 2 Jeju, 3 Busan-Gyeongnam, 4 Yeongcheon")]
+
+
+@app.command("kra-check")
+def kra_check() -> None:
+    """Test the KRA key: one small request to every service, reporting what each one said."""
+    from datetime import timedelta
+
+    from .clock import real_now
+    from .providers.http import QuotaExhausted, SourceError
+    from .providers.kra import OPERATIONS, KraClient, MissingKey
+
+    try:
+        client = KraClient()
+    except MissingKey as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
+    day = real_now().date()
+    while day.weekday() != 6:  # Seoul races on Sundays
+        day -= timedelta(days=1)
+    d, failed = f"{day:%Y%m%d}", 0
+    ask = {"ai": {"rccrs_cd": 1, "race_dt": d}, "seoul": {"rc_date_fr": d, "rc_date_to": d}, "horses": {"meet": 4}}
+    for name, op in OPERATIONS.items():
+        try:
+            said = f"works, {len(client.fetch(name, **ask.get(name, {'meet': 1, 'rc_date': d})))} rows"
+        except (SourceError, QuotaExhausted) as exc:
+            said, failed = f"FAILED: {exc}", failed + 1
+        typer.echo(f"{op.dataset}  {op.title:<48} {said}")
+    raise typer.Exit(1 if failed else 0)
+
+
+@app.command("kra-backfill")
+def kra_backfill(
+    start: Annotated[str, typer.Option(help="First month, YYYY-MM")] = "2024-01",
+    end: Annotated[str | None, typer.Option(help="Last month, YYYY-MM. Default: this month")] = None,
+    meets: Meets = "1,2,3,4",
+    extras: Annotated[bool, typer.Option(help="Also fetch turnover, start times and all dividends")] = True,
+    max_requests: Annotated[int, typer.Option(help="Stop after this many calls and resume next time")] = 2500,
+) -> None:
+    """Download Korean history month by month. Safe to stop and rerun: finished months are skipped."""
+    from datetime import date
+
+    from .clock import real_now
+    from .db import session_scope
+    from .ingest.backfill import run
+    from .ingest.quality import run_checks
+    from .ingest.service import counts
+    from .providers.http import PoliteClient
+    from .providers.kra import KraClient, MissingKey, months
+    from .workers.kra import load_month
+
+    try:
+        client = KraClient(http=PoliteClient(min_interval=0.4, max_requests=max_requests))
+    except MissingKey as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
+    today = real_now().date()
+    first = date.fromisoformat(f"{start}-01")
+    last = date.fromisoformat(f"{end}-01") if end else today
+    # Newest first, so a run cut short by the daily limit still leaves the most useful months.
+    slices = [f"{m}:{int(x)}" for m in reversed(months(first, last)) for x in meets.split(",")]
+    recent = months(date(today.year - (today.month == 1), (today.month - 2) % 12 + 1, 1), today)
+    done = run("kra", slices, lambda s, p: load_month(s, client, p, extras), redo=lambda p: p[:6] in recent)
+    typer.echo(str(done))
+    with session_scope() as s:
+        issues, stored = run_checks(s), counts(s)
+    typer.echo(f"Stored: {stored}. Open data-quality issues: {issues}")
+    raise typer.Exit(1 if done.failed else 0)
+
+
+@app.command("kra-horses")
+def kra_horses() -> None:
+    """Fetch parents and birth years for Korean horses."""
+    from .db import session_scope
+    from .providers.kra import KraClient
+    from .workers.kra import load_profiles
+
+    with session_scope() as s:
+        n = load_profiles(s, KraClient())
+    typer.echo(f"{n} horse profiles stored.")
+
+
+@app.command("kra-cross-check")
+def kra_cross_check(day: str, meet: int = 1) -> None:
+    """Compare one stored race day with KRA's other result services. Day is YYYY-MM-DD."""
+    from datetime import date
+
+    from .db import session_scope
+    from .providers.kra import KraClient
+    from .workers.kra import cross_check
+
+    with session_scope() as s:
+        for line in cross_check(s, KraClient(), meet, date.fromisoformat(day)):
+            typer.echo(line)
 
 
 @app.command("price-check")

@@ -4,7 +4,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # regulator or racing-office feed, e.g. "official|https://example.org/feed".
     news_feeds: str = ""
     csv_bundle_dir: Path | None = None
+
+    # Free key from data.go.kr. SecretStr keeps it out of logs and error messages.
+    kra_api_key: SecretStr | None = Field(None, validation_alias=AliasChoices("KRA_API_KEY", "FP_KRA_API_KEY"))
 
     http_user_agent: str = "firingponies-research/0.1"
     decision_minutes_before_post: int = 10

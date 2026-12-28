@@ -123,7 +123,8 @@ def ingest_races(s: Session, provider: RaceProvider, since=None, until=None, bat
             if r.coverage is Coverage.COMPLETE and not field_is_complete(r):
                 r.coverage = Coverage.UNVERIFIED
                 downgraded.append(r.race_id)
-        _write_batch(s, provider.key, list(chunk), provider.identity or provider.key)
+        key = provider.writes_as or provider.key
+        _write_batch(s, key, list(chunk), provider.identity or key)
         s.flush()
         total += len(chunk)
     if downgraded:
@@ -239,6 +240,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
             "race_class": r.race_class,
             "class_level": r.class_level,
             "purse": r.purse,
+            "first_prize": r.first_prize,
             "currency": r.currency,
             "claiming_price": r.claiming_price,
             "restrictions": r.restrictions,

@@ -8,6 +8,8 @@ from datetime import date
 from ..config import get_settings
 from .base import Capability, Licence, LicenceError, LicenceStatus, Provider
 from .csv_bundle import CsvBundleProvider
+from .kra import KraProvider
+from .kra_copy import KraCopyProvider
 from .nws import NwsProvider
 from .ohenery import OheneryProvider
 from .regional_index import RegionalIndexProvider
@@ -16,7 +18,16 @@ from .triple_crown import TripleCrownProvider
 
 ADAPTERS: dict[str, type[Provider]] = {
     p.key: p
-    for p in (OheneryProvider, TripleCrownProvider, RegionalIndexProvider, CsvBundleProvider, NwsProvider, RssProvider)
+    for p in (
+        OheneryProvider,
+        TripleCrownProvider,
+        RegionalIndexProvider,
+        KraProvider,
+        KraCopyProvider,
+        CsvBundleProvider,
+        NwsProvider,
+        RssProvider,
+    )
 }
 
 

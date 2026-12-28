@@ -49,10 +49,13 @@ class OddsKind(enum.StrEnum):
 
 class PoolType(enum.StrEnum):
     WIN = "win"
-    PLACE = "place"
+    PLACE = "place"  # first two in North America; first three in Korea, or two in fields of seven or fewer
     SHOW = "show"
     EXACTA = "exacta"
     TRIFECTA = "trifecta"
+    QUINELLA = "quinella"  # first two, either order
+    QUINELLA_PLACE = "quinella_place"  # any two of the placed horses
+    TRIO = "trio"  # first three, any order
 
 
 class EntryStatus(enum.StrEnum):
@@ -153,6 +156,7 @@ class Horse(Base):
     sire: Mapped[str | None] = mapped_column(String(120))
     dam: Mapped[str | None] = mapped_column(String(120))
     damsire: Mapped[str | None] = mapped_column(String(120))
+    birth_year: Mapped[int | None] = mapped_column(Integer)
 
 
 class Person(Base):
@@ -195,6 +199,7 @@ class Race(Base):
     race_class: Mapped[str | None] = mapped_column(String(80))
     class_level: Mapped[float | None] = mapped_column(Float)  # numeric scale, provider-specific
     purse: Mapped[float | None] = mapped_column(Float)
+    first_prize: Mapped[float | None] = mapped_column(Float)
     currency: Mapped[str | None] = mapped_column(String(3))
     claiming_price: Mapped[float | None] = mapped_column(Float)
     restrictions: Mapped[str | None] = mapped_column(String(200))  # age, sex, state-bred, rating band
@@ -386,7 +391,7 @@ class OddsSnapshot(Base):
     __tablename__ = "odds_snapshots"
     __table_args__ = (
         UniqueConstraint("entry_id", "kind", "captured_at", "provider"),
-        CheckConstraint("decimal_odds > 1", name="ck_odds_gt_one"),
+        CheckConstraint("decimal_odds >= 1", name="ck_odds_at_least_one"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), index=True)
