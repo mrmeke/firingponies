@@ -387,6 +387,23 @@ def report(backtest_id: int, out: Path) -> None:
 
 
 @app.command()
+def reports(folder: Path) -> None:
+    """Write the latest run of every test to a folder, with an overview."""
+    from sqlalchemy import select
+
+    from .backtest.report import overview, page, render
+    from .db import session_scope
+    from .orm import Backtest
+
+    with session_scope() as s:
+        latest = {page(b)[0]: b for b in s.scalars(select(Backtest).order_by(Backtest.id))}
+        for name, b in latest.items():
+            (folder / name).write_text(render(b))
+        (folder / "README.md").write_text(overview(list(latest.values())))
+    typer.echo(f"Wrote {len(latest)} reports and an overview")
+
+
+@app.command()
 def job(name: str) -> None:
     """Run one scheduled job now."""
     from .workers.jobs import JOBS, run_job

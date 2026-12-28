@@ -4,7 +4,7 @@ Two ways: Docker for everything, or Python and Node on your own machine. Command
 
 ## With Docker
 
-Needs Docker with Compose 2.17 or later, and about 10 GB of free disk: the full history takes 5 GB, the images the rest.
+Needs Docker with Compose v2, and about 10 GB of free disk: the full history takes 5 GB, the images the rest.
 
 ```bash
 cp .env.example .env
@@ -91,7 +91,7 @@ Every load can be repeated safely. Nothing is stored twice, and a changed value 
 |---|---|
 | Rate every run held | `fp ratings` |
 | Test the models by walking forward through history | `fp validate --breed thoroughbred --provider kra` |
-| Write that test up | `fp report <number> report.md` |
+| Write every test up, with an overview | `fp reports ../docs/reports` |
 | Forecast the next seven days | `fp forecast --breed thoroughbred --provider kra` |
 | Export everything to CSV, Parquet and DuckDB | `fp export` |
 | Rewrite the coverage report | `fp coverage --out ../docs/12-coverage-and-quality.md` |

@@ -251,3 +251,90 @@ def render(b: Backtest) -> str:
         "",
     ]
     return "\n".join(out)
+
+
+# Stored label -> file name and title.
+PAGES = {
+    "KOR thoroughbred": ("korea-thoroughbred", "South Korea, thoroughbreds"),
+    "KOR jeju pony": ("korea-jeju-pony", "South Korea, Jeju ponies"),
+    "FRA trotter": ("france-trotting", "France, trotting"),
+    "FRA thoroughbred": ("france-flat", "France, flat"),
+    "GBR/IRL thoroughbred": ("britain-ireland-flat", "Britain and Ireland, flat"),
+    "GBR/IRL jumps": ("britain-ireland-jumps", "Britain and Ireland, jumps"),
+    "ohenery thoroughbred": ("us-thoroughbred-2019", "United States, thoroughbreds, March 2019"),
+    "ohenery harness": ("us-harness-2019", "United States, harness, March 2019"),
+}
+
+
+def page(b: Backtest) -> tuple[str, str]:
+    """File name and title for a stored run."""
+    label = b.name.split(",")[0]
+    name, title = PAGES.get(label, (label.lower().replace(" ", "-").replace("/", "-"), label))
+    return f"{name}-{'final-test' if b.config.get('stage') == 'final' else 'walk-forward'}.md", title
+
+
+def _bets(b: Backtest, name: str) -> str:
+    r = b.strategies.get(name) or {}
+    if not r.get("bets"):
+        return "not testable"
+    return f"{r['roi']:+.1%} ({r['roi_low']:+.1%} to {r['roi_high']:+.1%}), {r['bets']:,} bets"
+
+
+def overview(runs: list[Backtest]) -> str:
+    """The latest run of each test, side by side."""
+    order = list(PAGES)
+    runs = sorted(runs, key=lambda b: (order.index(x) if (x := b.name.split(",")[0]) in order else 99, b.id))
+    out = ["# Test results", "", f"> **{NOTICE}**", "", "Written by `fp reports` from the stored runs."]
+    out[-1] += " Rules: [the protocol](../05-validation-protocol.md)."
+    stages = {
+        "final": (
+            "Locked final test",
+            "Races nobody looked at until every choice was made. These are the figures to trust. Each report says how "
+            "many looks were taken.",
+        ),
+        "development": (
+            "Walking forward through history",
+            "Each race was forecast by models fitted only on earlier ones. Design choices were made here.",
+        ),
+    }
+    for stage, (title, about) in stages.items():
+        latest = {b.name.split(",")[0]: b for b in runs if (b.config.get("stage") or "development") == stage}
+        if not latest:
+            continue
+        out += ["", f"## {title}", "", about, "", "### Forecasts", ""]
+        out += [
+            "Differences in log loss per race. **Below zero means our forecast was better.** The 95% interval is in "
+            "brackets.",
+            "",
+            "| Racing | Dates | Races | Against the best forecast that needs no model | Against logistic regression | "
+            "Against the final market | Top pick won |",
+            "|---|---|---:|---|---|---|---:|",
+        ]
+        for b in latest.values():
+            m, (file, name) = b.model_metrics, page(b)
+            cmp, base = m["comparisons"], m["baseline"]
+            cells = []
+            for key in (base, "prerace:logistic", "final_market"):
+                c = cmp.get(f"prerace:ensemble vs {key}")
+                if c is None:
+                    cells.append("not tested")
+                    continue
+                what = f"{NAMES[base][0].lower()}{NAMES[base][1:]}: " if key == base else ""
+                cells.append(f"{what}{c['diff']:+.4f} ({_ci(c)}), {_verdict(c)}")
+            top = m["models"]["prerace:ensemble"]["top_pick_win_rate"]
+            out.append(
+                f"| [{name}]({file}) | {m['from']} to {m['to']} | {m['races']:,} | {' | '.join(cells)} | {top:.1%} |"
+            )
+        out += [
+            "",
+            "### Paper betting",
+            "",
+            "Return on stakes, with the 95% interval. Value bets need a price from before the race.",
+            "",
+            "| Racing | Our top pick, every race | Value bets | Every runner |",
+            "|---|---|---|---|",
+        ]
+        for b in latest.values():
+            cells = [_bets(b, k) for k in ("top_pick", "edge_flat", "bench_every_runner")]
+            out.append(f"| {page(b)[1]} | {' | '.join(cells)} |")
+    return "\n".join(out) + "\n"
