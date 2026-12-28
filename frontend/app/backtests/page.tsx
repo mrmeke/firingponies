@@ -32,7 +32,7 @@ export default async function Backtests({ searchParams }: { searchParams: Search
   const m = b.model_metrics;
   return (
     <>
-      <Head title="Backtests">What betting on the forecasts would have returned, after takeout, at official payouts.</Head>
+      <Head title="Backtests">What betting on the forecasts would have returned, at official payouts where they exist and final prices elsewhere.</Head>
       <Notice text={meta.notice} />
       <Runs runs={runs} current={b.id} path="/backtests" />
       <Panel title={title(b)} aside={<Link href={`/models?id=${b.id}`}>Forecast accuracy</Link>}>
