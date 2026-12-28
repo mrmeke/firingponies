@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from ..orm import OddsKind, PoolType, RaceStatus
+from ..orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 
 
 class Capability(enum.StrEnum):
@@ -79,6 +79,11 @@ class RunnerRecord:
     age: int | None = None
     sex: str | None = None
     weight_lbs: float | None = None
+    official_rating: float | None = None
+    body_weight_kg: float | None = None
+    body_weight_change_kg: float | None = None
+    owner_id: str | None = None
+    owner_name: str | None = None
     medication: str | None = None
     equipment: str | None = None
     jockey_id: str | None = None
@@ -94,6 +99,7 @@ class RunnerRecord:
     finish_time_s: float | None = None
     beaten_lengths: float | None = None
     dead_heat: bool = False
+    outcome: str | None = None
     odds: list[OddsRecord] = field(default_factory=list)
     pools: list[PoolRecord] = field(default_factory=list)
     sectionals: list[SectionalRecord] = field(default_factory=list)
@@ -105,6 +111,15 @@ class PayoutRecord:
     combination: str
     return_per_unit: float
     known_at: datetime
+
+
+@dataclass
+class PoolTotalRecord:
+    pool_name: str
+    amount: float
+    is_final: bool
+    captured_at: datetime
+    currency: str | None = None
 
 
 @dataclass
@@ -130,6 +145,16 @@ class RaceRecord:
     breed: str
     known_at: datetime
     runners: list[RunnerRecord]
+    discipline: Discipline  # no default: a source must say what kind of racing this is
+    coverage: Coverage  # no default: a source must say whether the field is complete
+    official_starters: int | None = None
+    actual_start: datetime | None = None
+    weather: str | None = None
+    currency: str | None = None
+    claiming_price: float | None = None
+    restrictions: str | None = None
+    source_url: str | None = None
+    pool_totals: list[PoolTotalRecord] = field(default_factory=list)
     known_at_imputed: bool = False
     race_number: int | None = None
     track_country: str | None = None
@@ -146,6 +171,26 @@ class RaceRecord:
     result_known_at_imputed: bool = False
     payouts: list[PayoutRecord] = field(default_factory=list)
     ratings: list[RatingRecord] = field(default_factory=list)
+
+
+@dataclass
+class ReferenceRecord:
+    """A finisher from a race too incomplete to store as a race."""
+
+    external_id: str
+    race_name: str
+    race_year: int
+    track_name: str
+    horse_name: str
+    finish_position: int
+    country: str | None = None
+    surface: str | None = None
+    distance_yards: int | None = None
+    race_class: str | None = None
+    jockey: str | None = None
+    trainer: str | None = None
+    finish_time_s: float | None = None
+    source_url: str | None = None
 
 
 @dataclass
@@ -183,6 +228,7 @@ class Provider(ABC):
     name: str
     capabilities: frozenset[Capability]
     licence: Licence
+    identity: str | None = None  # providers that share an identity share horses, people and tracks
 
     def __init__(self) -> None:
         self.notes: list[QualityNote] = []  # problems found while parsing
@@ -196,6 +242,10 @@ class RaceProvider(Provider):
     @abstractmethod
     def fetch_races(self, since: datetime | None = None, until: datetime | None = None) -> Iterable[RaceRecord]:
         """Yield races whose post time falls in [since, until)."""
+
+    def fetch_reference(self) -> Iterable[ReferenceRecord]:
+        """Yield results too incomplete to be races. Most sources have none."""
+        return ()
 
 
 class NewsProvider(Provider):

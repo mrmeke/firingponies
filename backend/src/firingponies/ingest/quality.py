@@ -43,10 +43,30 @@ CHECKS = [
         "Results stamped as known before the race was run.",
     ),
     Check(
+        "incomplete_field",
+        "info",
+        """SELECT provider, count(*), min(external_id) FROM races WHERE coverage <> 'complete' GROUP BY 1""",
+        "Races without a verified complete field. Kept as history, never used for models or backtests.",
+    ),
+    Check(
+        "same_race_from_two_sources",
+        "warning",
+        """SELECT a.provider || ' + ' || b.provider, count(DISTINCT a.id), min(a.external_id)
+           FROM races a JOIN races b ON b.race_date = a.race_date AND b.provider > a.provider
+           JOIN tracks ta ON ta.id = a.track_id JOIN tracks tb ON tb.id = b.track_id
+             AND ta.country IS NOT DISTINCT FROM tb.country
+           WHERE (SELECT count(*) FROM entries ea JOIN horses ha ON ha.id = ea.horse_id
+                  WHERE ea.race_id = a.id AND lower(ha.name) IN (
+                    SELECT lower(hb.name) FROM entries eb JOIN horses hb ON hb.id = eb.horse_id
+                    WHERE eb.race_id = b.id)) >= 2
+           GROUP BY 1""",
+        "The same race seems to come from two sources. Model one source at a time, or it counts twice.",
+    ),
+    Check(
         "missing_morning_line",
         "warning",
         """SELECT r.provider, count(DISTINCT r.id), min(r.external_id) FROM races r JOIN entries e ON e.race_id = r.id
-           WHERE e.status = 'entered' AND NOT EXISTS (
+           WHERE e.status = 'entered' AND r.coverage = 'complete' AND NOT EXISTS (
              SELECT 1 FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line') GROUP BY 1""",
         "Races where at least one runner has no morning line.",
     ),

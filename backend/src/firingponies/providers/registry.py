@@ -10,11 +10,13 @@ from .base import Capability, Licence, LicenceError, LicenceStatus, Provider
 from .csv_bundle import CsvBundleProvider
 from .nws import NwsProvider
 from .ohenery import OheneryProvider
+from .regional_index import RegionalIndexProvider
 from .rss import RssProvider
 from .triple_crown import TripleCrownProvider
 
 ADAPTERS: dict[str, type[Provider]] = {
-    p.key: p for p in (OheneryProvider, TripleCrownProvider, CsvBundleProvider, NwsProvider, RssProvider)
+    p.key: p
+    for p in (OheneryProvider, TripleCrownProvider, RegionalIndexProvider, CsvBundleProvider, NwsProvider, RssProvider)
 }
 
 

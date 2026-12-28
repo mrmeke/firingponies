@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import get_settings
-from ..orm import OddsKind, PoolType, RaceStatus
+from ..orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 from .base import (
     Capability,
     Licence,
@@ -26,7 +26,17 @@ from .base import (
     RunnerRecord,
 )
 
-RACES_REQUIRED = {"race_id", "track_id", "track_name", "race_date", "post_time", "breed", "known_at"}
+RACES_REQUIRED = {
+    "race_id",
+    "track_id",
+    "track_name",
+    "race_date",
+    "post_time",
+    "breed",
+    "known_at",
+    "discipline",
+    "coverage",
+}
 RUNNERS_REQUIRED = {"race_id", "horse_id", "horse_name", "known_at"}
 
 
@@ -110,6 +120,9 @@ class CsvBundleProvider(RaceProvider):
                     post_position=num("post_position", int, h),
                     age=num("age", int, h),
                     weight_lbs=num("weight_lbs", float, h),
+                    official_rating=num("official_rating", float, h),
+                    body_weight_kg=num("body_weight_kg", float, h),
+                    body_weight_change_kg=num("body_weight_change_kg", float, h),
                     finish_position=num("finish_position", int, h),
                     finish_time_s=num("finish_time_s", float, h),
                     beaten_lengths=num("beaten_lengths", float, h),
@@ -118,7 +131,7 @@ class CsvBundleProvider(RaceProvider):
                         k: h.get(k)
                         for k in (
                             "program_number sex medication equipment jockey_id jockey_name trainer_id "
-                            "trainer_name sire dam damsire"
+                            "trainer_name owner_id owner_name sire dam damsire outcome"
                         ).split()
                     },
                 )
@@ -142,6 +155,13 @@ class CsvBundleProvider(RaceProvider):
                 post_time=post,
                 race_number=num("race_number", int),
                 breed=r["breed"].lower(),
+                discipline=Discipline(r["discipline"].lower()),
+                coverage=Coverage(r["coverage"].lower()),
+                official_starters=num("official_starters", int),
+                currency=r.get("currency"),
+                claiming_price=num("claiming_price"),
+                restrictions=r.get("restrictions"),
+                source_url=r.get("source_url"),
                 surface=r["surface"].lower() if r.get("surface") else None,
                 distance_yards=num("distance_yards", int),
                 going=r.get("going"),

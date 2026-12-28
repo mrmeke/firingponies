@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from firingponies.config import get_settings
 from firingponies.ingest.service import ingest_races
-from firingponies.orm import OddsKind, PoolType, RaceStatus
+from firingponies.orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 from firingponies.providers.base import (
     OddsRecord,
     PayoutRecord,
@@ -31,11 +31,12 @@ POST = datetime(2030, 5, 1, 20, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def clean_settings(monkeypatch):
-    """No test may read the developer's .env or shell settings."""
+def clean_settings(monkeypatch, tmp_path):
+    """No test may read the developer's .env or shell settings, or write to the real data folder."""
     for k in list(os.environ):
         if k.startswith("FP_"):
             monkeypatch.delenv(k)
+    monkeypatch.setenv("FP_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setitem(type(get_settings()).model_config, "env_file", None)
     get_settings.cache_clear()
     yield
@@ -133,6 +134,8 @@ def make_race(
         race_date=post.date(),
         post_time=post,
         breed="thoroughbred",
+        discipline=Discipline.THOROUGHBRED,
+        coverage=Coverage.COMPLETE,
         known_at=early,
         runners=runners,
         race_number=1,

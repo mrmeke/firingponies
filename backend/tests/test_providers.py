@@ -41,8 +41,8 @@ def test_nothing_is_active_by_default():
 
 # --- CSV bundle ----------------------------------------------------------------------------------
 
-RACES = """race_id,track_id,track_name,race_date,post_time,breed,known_at,result_known_at,surface
-A,T,Test Park,2030-05-01,2030-05-01T20:00:00+00:00,Thoroughbred,2030-04-30T12:00:00+00:00,{result},Dirt
+RACES = """race_id,track_id,track_name,race_date,post_time,breed,known_at,result_known_at,surface,discipline,coverage
+A,T,Test,2030-05-01,2030-05-01T20:00:00+00:00,Thoroughbred,2030-04-30T12:00:00+00:00,{result},Dirt,thoroughbred,complete
 """
 RUNNERS = """race_id,horse_id,horse_name,known_at,program_number,finish_position,scratched_at
 A,h1,Alpha,2030-04-30T12:00:00+00:00,1,1,
@@ -98,7 +98,8 @@ def test_fractional_odds():
 def test_triple_crown_reads_prices_payouts_and_timed_ratings(tmp_path):
     (tmp_path / "races.csv").write_text(
         "race_id,race_date,track,country,breed,surface,distance_furlongs,track_condition,race_name,grade_number,"
-        "purse_usd\nX,2030-05-04,Test Downs,USA,Thoroughbred,Dirt,10,fast,Test Derby,1,1000\n"
+        "purse_usd,field_size,results_source_url\n"
+        "X,2030-05-04,Test Downs,USA,Thoroughbred,Dirt,10,fast,Test Derby,1,1000,2,https://example.org\n"
     )
     head = (
         "race_id,horse,program_number,jockey,trainer,finish_position,runner_finish_time_seconds,morning_line_odds,"

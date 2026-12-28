@@ -13,7 +13,8 @@ from ..config import get_settings
 
 _SQL = """
 SELECT e.id AS entry_id, r.id AS race_id, e.horse_id, e.jockey_id, e.trainer_id, h.sire, h.name AS horse_name,
-       r.track_id, r.race_date, r.post_time, r.breed, r.surface, r.distance_yards, r.going, r.class_level, r.purse,
+       r.track_id, r.race_date, r.post_time, r.breed, r.discipline, r.surface, r.distance_yards, r.going,
+       r.class_level, r.purse,
        r.status AS race_status, e.post_position, e.program_number, e.age, e.sex, e.weight_lbs, e.medication,
        e.scratched_at, e.known_at, x.finish_position, x.finish_time_s, x.dead_heat, x.known_at AS result_known_at,
        (x.entry_id IS NOT NULL) AS has_result,
@@ -34,7 +35,8 @@ LEFT JOIN pool_snapshots pw ON pw.entry_id = e.id AND pw.pool_type = 'win' AND p
 LEFT JOIN pool_snapshots pp ON pp.entry_id = e.id AND pp.pool_type = 'place' AND pp.is_final
 LEFT JOIN pool_snapshots ps ON ps.entry_id = e.id AND ps.pool_type = 'show' AND ps.is_final
 LEFT JOIN payouts po ON po.race_id = r.id AND po.pool_type = 'win' AND po.combination = e.program_number
-WHERE r.status <> 'cancelled' AND (CAST(:provider AS text) IS NULL OR r.provider = :provider)
+WHERE r.status <> 'cancelled' AND r.coverage = 'complete'
+  AND (CAST(:provider AS text) IS NULL OR r.provider = :provider)
 ORDER BY r.post_time, r.id, e.post_position NULLS LAST, e.id
 """
 

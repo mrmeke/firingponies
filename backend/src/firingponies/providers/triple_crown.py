@@ -20,7 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import get_settings
-from ..orm import OddsKind, PoolType, RaceStatus
+from ..orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 from .base import (
     Capability,
     Licence,
@@ -85,6 +85,7 @@ def _key(name: str) -> str:
 class TripleCrownProvider(RaceProvider):
     key = "triple_crown"
     name = "Triple Crown 2024 to 2026 (owner-supplied)"
+    identity = "wikipedia"
     capabilities = frozenset({Capability.RACES, Capability.RESULTS, Capability.ODDS})
     licence = Licence(
         status=LicenceStatus.ALLOWED,
@@ -204,6 +205,11 @@ class TripleCrownProvider(RaceProvider):
             post_time=post,
             timezone_uncertain=True,
             breed=r.breed.lower(),
+            discipline=Discipline.THOROUGHBRED,
+            coverage=Coverage.COMPLETE,
+            official_starters=int(r.field_size),
+            currency="USD",
+            source_url=r.results_source_url,
             surface=r.surface.lower(),
             distance_yards=round(r.distance_furlongs * YARDS_PER_FURLONG),
             going=r.track_condition,

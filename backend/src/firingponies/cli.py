@@ -42,6 +42,14 @@ def load_triple_crown(archive: Path) -> None:
     typer.echo(f"Saved to {unpack(archive)}")
 
 
+@app.command("load-pack")
+def load_pack(archive: Path) -> None:
+    """Unpack the owner-supplied regional results pack into the data folder."""
+    from .providers.regional_index import unpack
+
+    typer.echo(f"Saved to {unpack(archive)}")
+
+
 @app.command("price-check")
 def price_check(provider: str, out: Path) -> None:
     """Compare official payouts with final odds and work out the implied takeout."""

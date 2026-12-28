@@ -66,6 +66,26 @@ class RaceStatus(enum.StrEnum):
     CANCELLED = "cancelled"
 
 
+class Coverage(enum.StrEnum):
+    """How much of the field a source gives us. Only COMPLETE races may train or test a model."""
+
+    COMPLETE = "complete"  # every starter is listed
+    TOP_FINISHERS = "top_finishers"  # losers are missing, so nothing can be learned about chances
+    UNVERIFIED = "unverified"  # the runner count does not match the official one, or cannot be checked
+
+
+class Discipline(enum.StrEnum):
+    """Never mixed in one model: times, fields and betting behave differently."""
+
+    THOROUGHBRED = "thoroughbred"
+    QUARTER_HORSE = "quarter_horse"
+    HARNESS = "harness"
+    PONY = "pony"
+    JUMPS = "jumps"
+    ARABIAN = "arabian"
+    OTHER = "other"
+
+
 class Verification(enum.StrEnum):
     OFFICIAL = "official"  # stated by a track, regulator or racing office
     REPORTED = "reported"  # stated as fact by a publication
@@ -95,6 +115,17 @@ class Track(Base):
     longitude: Mapped[float | None] = mapped_column(Float)
     timezone: Mapped[str | None] = mapped_column(String(64))
     anonymised: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Meeting(Base):
+    """One day's racing at one track."""
+
+    __tablename__ = "meetings"
+    __table_args__ = (UniqueConstraint("track_id", "meeting_date"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id"))
+    meeting_date: Mapped[date] = mapped_column(Date, index=True)
+    weather: Mapped[str | None] = mapped_column(String(80))
 
 
 class TakeoutSchedule(Base):
@@ -129,7 +160,7 @@ class Person(Base):
     __table_args__ = (UniqueConstraint("provider", "role", "external_id"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     provider: Mapped[str] = mapped_column(String(40))
-    role: Mapped[str] = mapped_column(String(12))  # jockey | trainer
+    role: Mapped[str] = mapped_column(String(12))  # jockey | trainer | owner
     external_id: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(String(120))
 
@@ -148,17 +179,26 @@ class Race(Base):
     provider: Mapped[str] = mapped_column(String(40))
     external_id: Mapped[str] = mapped_column(String(80))
     track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id"))
+    meeting_id: Mapped[int | None] = mapped_column(ForeignKey("meetings.id"), index=True)
     race_date: Mapped[date] = mapped_column(Date)
     race_number: Mapped[int | None] = mapped_column(Integer)
     post_time: Mapped[datetime] = mapped_column(TS)
     timezone_uncertain: Mapped[bool] = mapped_column(Boolean, default=False)
+    actual_start: Mapped[datetime | None] = mapped_column(TS)
     breed: Mapped[str] = mapped_column(String(20))
+    discipline: Mapped[Discipline] = mapped_column(_enum(Discipline, "discipline"), index=True)
+    coverage: Mapped[Coverage] = mapped_column(_enum(Coverage, "coverage"), index=True)
+    official_starters: Mapped[int | None] = mapped_column(Integer)  # as the source states it
     surface: Mapped[str | None] = mapped_column(String(20))
     distance_yards: Mapped[int | None] = mapped_column(Integer)
     going: Mapped[str | None] = mapped_column(String(40))
     race_class: Mapped[str | None] = mapped_column(String(80))
     class_level: Mapped[float | None] = mapped_column(Float)  # numeric scale, provider-specific
     purse: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(3))
+    claiming_price: Mapped[float | None] = mapped_column(Float)
+    restrictions: Mapped[str | None] = mapped_column(String(200))  # age, sex, state-bred, rating band
+    source_url: Mapped[str | None] = mapped_column(Text)
     status: Mapped[RaceStatus] = mapped_column(_enum(RaceStatus, "race_status"), default=RaceStatus.SCHEDULED)
     known_at: Mapped[datetime] = mapped_column(TS)
     known_at_imputed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -180,6 +220,10 @@ class Entry(Base):
     age: Mapped[int | None] = mapped_column(Integer)
     sex: Mapped[str | None] = mapped_column(String(4))
     weight_lbs: Mapped[float | None] = mapped_column(Float)
+    official_rating: Mapped[float | None] = mapped_column(Float)  # the authority's own scale; not comparable abroad
+    body_weight_kg: Mapped[float | None] = mapped_column(Float)
+    body_weight_change_kg: Mapped[float | None] = mapped_column(Float)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("people.id"))
     medication: Mapped[str | None] = mapped_column(String(20))
     equipment: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[EntryStatus] = mapped_column(_enum(EntryStatus, "entry_status"), default=EntryStatus.ENTERED)
@@ -216,6 +260,7 @@ class Result(Base):
     finish_time_s: Mapped[float | None] = mapped_column(Float)
     beaten_lengths: Mapped[float | None] = mapped_column(Float)
     dead_heat: Mapped[bool] = mapped_column(Boolean, default=False)
+    outcome: Mapped[str | None] = mapped_column(String(20))  # why there is no position: fell, disqualified...
     known_at: Mapped[datetime] = mapped_column(TS)
     known_at_imputed: Mapped[bool] = mapped_column(Boolean, default=False)
     entry: Mapped[Entry] = relationship(back_populates="result")
@@ -258,6 +303,70 @@ class Rating(Base):
     notes: Mapped[str | None] = mapped_column(Text)
 
 
+class TrackVariant(Base):
+    """How fast or slow a surface ran on one day, estimated from that day's results."""
+
+    __tablename__ = "track_variants"
+    __table_args__ = (UniqueConstraint("track_id", "race_date", "surface", "discipline", "method"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id"))
+    race_date: Mapped[date] = mapped_column(Date)
+    surface: Mapped[str] = mapped_column(String(20))
+    discipline: Mapped[Discipline] = mapped_column(_enum(Discipline, "discipline"))
+    value: Mapped[float] = mapped_column(Float)  # points; positive = faster than normal
+    std_error: Mapped[float] = mapped_column(Float)
+    races: Mapped[int] = mapped_column(Integer)
+    known_at: Mapped[datetime] = mapped_column(TS)
+    method: Mapped[str] = mapped_column(String(20))
+
+
+class OwnRating(Base):
+    """Our own ratings. See docs/09-ratings.md for each formula.
+
+    ``stage`` keeps two things apart: "performance" rates a run after it happened, and "prerace" is what
+    earlier runs said before this one. Only prerace rows may be used to forecast the same race.
+    """
+
+    __tablename__ = "own_ratings"
+    __table_args__ = (
+        UniqueConstraint("entry_id", "stage", "metric", "method"),
+        CheckConstraint("stage IN ('performance', 'prerace')", name="ck_rating_stage"),
+        CheckConstraint("sample_size > 0", name="ck_rating_has_data"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"))
+    stage: Mapped[str] = mapped_column(String(12))
+    metric: Mapped[str] = mapped_column(String(40))
+    value: Mapped[float] = mapped_column(Float)
+    std_error: Mapped[float | None] = mapped_column(Float)
+    sample_size: Mapped[int] = mapped_column(Integer)
+    known_at: Mapped[datetime] = mapped_column(TS)
+    method: Mapped[str] = mapped_column(String(20))
+
+
+class ReferenceResult(Base):
+    """Results too incomplete to be a race: winner only, with no date. Never used in modelling."""
+
+    __tablename__ = "reference_results"
+    __table_args__ = (UniqueConstraint("provider", "external_id", "horse_name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(40))
+    external_id: Mapped[str] = mapped_column(String(120))
+    race_name: Mapped[str] = mapped_column(String(160))
+    race_year: Mapped[int] = mapped_column(Integer)
+    track_name: Mapped[str] = mapped_column(String(120))
+    country: Mapped[str | None] = mapped_column(String(3))
+    surface: Mapped[str | None] = mapped_column(String(20))
+    distance_yards: Mapped[int | None] = mapped_column(Integer)
+    race_class: Mapped[str | None] = mapped_column(String(80))
+    horse_name: Mapped[str] = mapped_column(String(120), index=True)
+    jockey: Mapped[str | None] = mapped_column(String(120))
+    trainer: Mapped[str | None] = mapped_column(String(120))
+    finish_position: Mapped[int] = mapped_column(Integer)
+    finish_time_s: Mapped[float | None] = mapped_column(Float)
+    source_url: Mapped[str | None] = mapped_column(Text)
+
+
 class Workout(Base):
     __tablename__ = "workouts"
     __table_args__ = (UniqueConstraint("horse_id", "work_date", "distance_yards"),)
@@ -296,6 +405,21 @@ class PoolSnapshot(Base):
     provider: Mapped[str] = mapped_column(String(40))
     pool_type: Mapped[PoolType] = mapped_column(_enum(PoolType, "pool_type"))
     amount: Mapped[float] = mapped_column(Float)
+    is_final: Mapped[bool] = mapped_column(Boolean)
+    captured_at: Mapped[datetime] = mapped_column(TS)
+
+
+class PoolTotal(Base):
+    """Money bet on a race by pool, when the source gives the total but not each runner's share."""
+
+    __tablename__ = "pool_totals"
+    __table_args__ = (UniqueConstraint("race_id", "pool_name", "captured_at", "provider"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    race_id: Mapped[int] = mapped_column(ForeignKey("races.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(40))
+    pool_name: Mapped[str] = mapped_column(String(40))  # source's own name; pools differ by country
+    amount: Mapped[float] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(3))
     is_final: Mapped[bool] = mapped_column(Boolean)
     captured_at: Mapped[datetime] = mapped_column(TS)
 
@@ -492,7 +616,44 @@ class AuditLog(Base):
 # --- operations ----------------------------------------------------------------------------------
 
 
+class DataSource(Base):
+    """The source and licensing register."""
+
+    __tablename__ = "data_sources"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160))
+    url: Mapped[str | None] = mapped_column(Text)
+    licence: Mapped[str] = mapped_column(Text)
+    coverage: Mapped[str | None] = mapped_column(Text)
+    disciplines: Mapped[str | None] = mapped_column(Text)
+    dates: Mapped[str | None] = mapped_column(Text)
+    fields: Mapped[str | None] = mapped_column(Text)
+    update_frequency: Mapped[str | None] = mapped_column(Text)
+    cost: Mapped[str | None] = mapped_column(Text)
+    restrictions: Mapped[str | None] = mapped_column(Text)
+    reliability: Mapped[int | None] = mapped_column(Integer)  # 1 poor to 5 official
+    reliability_reason: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))  # loaded | needs_key | needs_network | needs_export | rejected
+    status_detail: Mapped[str | None] = mapped_column(Text)
+    authorisation: Mapped[str | None] = mapped_column(Text)
+
+
+class Checkpoint(Base):
+    """Which slices of a long download are finished, so an interrupted one resumes where it stopped."""
+
+    __tablename__ = "checkpoints"
+    provider: Mapped[str] = mapped_column(String(40), primary_key=True)
+    partition: Mapped[str] = mapped_column(String(120), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12))  # done | empty | failed
+    records: Mapped[int] = mapped_column(Integer, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    detail: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(TS)
+
+
 class RawDocument(Base):
+    """What a source sent, exactly. The bytes sit in the raw store under their hash; rows cannot be changed."""
+
     __tablename__ = "raw_documents"
     __table_args__ = (UniqueConstraint("provider", "sha256"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -500,6 +661,7 @@ class RawDocument(Base):
     location: Mapped[str] = mapped_column(Text)
     sha256: Mapped[str] = mapped_column(String(64))
     bytes: Mapped[int] = mapped_column(BigInteger)
+    stored_as: Mapped[str | None] = mapped_column(Text)  # path inside the raw store
     fetched_at: Mapped[datetime] = mapped_column(TS)
 
 

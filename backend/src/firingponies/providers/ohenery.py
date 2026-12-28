@@ -15,7 +15,7 @@ import httpx
 import pandas as pd
 
 from ..config import get_settings
-from ..orm import OddsKind, PoolType, RaceStatus
+from ..orm import Coverage, Discipline, OddsKind, PoolType, RaceStatus
 from .base import (
     Capability,
     Licence,
@@ -54,6 +54,9 @@ def download(source: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     return path
+
+
+DISCIPLINES = {"Thoroughbred": Discipline.THOROUGHBRED, "Harness": Discipline.HARNESS}
 
 
 def _opt(value, cast):
@@ -161,6 +164,8 @@ class OheneryProvider(RaceProvider):
             timezone_uncertain=True,
             race_number=_opt(head["RaceNum"], int),
             breed=str(head["Type"]).lower(),
+            discipline=DISCIPLINES[str(head["Type"])],
+            coverage=Coverage.COMPLETE,
             surface=surface.lower() if surface else None,
             distance_yards=_opt(head["Yards"], int),
             status=RaceStatus.OFFICIAL if first_places else RaceStatus.SCHEDULED,

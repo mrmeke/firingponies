@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable, Iterator
 from itertools import batched
 
@@ -12,25 +11,38 @@ from sqlalchemy.orm import Session
 
 from ..clock import real_now
 from ..orm import (
+    Coverage,
     DataQualityIssue,
     Entry,
     EntryChange,
     EntryStatus,
     Horse,
+    Meeting,
     OddsSnapshot,
     Payout,
     Person,
     PoolSnapshot,
+    PoolTotal,
     Race,
     Rating,
     RawDocument,
+    ReferenceResult,
     Result,
     Sectional,
     Track,
 )
 from ..providers.base import Provider, RaceProvider, RaceRecord
+from . import raw
 
-TRACKED_FIELDS = ("jockey_id", "trainer_id", "equipment", "medication", "weight_lbs", "post_position")
+TRACKED_FIELDS = (
+    "jockey_id",
+    "trainer_id",
+    "equipment",
+    "medication",
+    "weight_lbs",
+    "post_position",
+    "official_rating",
+)
 
 
 def _upsert(s: Session, model, rows: list[dict], keys: list[str], returning=None, update: bool = True) -> list:
@@ -57,10 +69,12 @@ def _unique(rows: Iterable[dict], *keys: str) -> list[dict]:
 
 def record_documents(s: Session, provider: Provider) -> None:
     for location, payload in provider.documents:
+        digest, stored_as = raw.save(provider.key, payload)
         row = {
             "provider": provider.key,
             "location": location,
-            "sha256": hashlib.sha256(payload).hexdigest(),
+            "sha256": digest,
+            "stored_as": stored_as,
             "bytes": len(payload),
             "fetched_at": real_now(),
         }
@@ -91,23 +105,47 @@ def record_notes(s: Session, provider: Provider) -> None:
             )
 
 
+def field_is_complete(r: RaceRecord) -> bool:
+    """Test a source's claim that every starter is listed, wherever the record itself allows it."""
+    starters = [h for h in r.runners if h.scratched_at is None]
+    placed = [h.finish_position for h in starters if h.finish_position]
+    if r.official_starters is not None and len(starters) != r.official_starters:
+        return False
+    return len(starters) > 1 and max(placed, default=0) <= len(starters)
+
+
 def ingest_races(s: Session, provider: RaceProvider, since=None, until=None, batch: int = 500) -> int:
     total = 0
     records: Iterator[RaceRecord] = iter(provider.fetch_races(since, until))
+    downgraded: list[str] = []
     for chunk in batched(records, batch):
-        _write_batch(s, provider.key, list(chunk))
+        for r in chunk:
+            if r.coverage is Coverage.COMPLETE and not field_is_complete(r):
+                r.coverage = Coverage.UNVERIFIED
+                downgraded.append(r.race_id)
+        _write_batch(s, provider.key, list(chunk), provider.identity or provider.key)
         s.flush()
         total += len(chunk)
+    if downgraded:
+        provider.note(
+            "field_not_verified",
+            "warning",
+            "The runners listed do not match the official number of starters or the finishing order. "
+            f"Kept out of models and backtests. Example race: {downgraded[0]}.",
+            len(downgraded),
+        )
+    reference = [{"provider": provider.key, **vars(r)} for r in provider.fetch_reference()]
+    _upsert(s, ReferenceResult, reference, ["provider", "external_id", "horse_name"])
     record_documents(s, provider)
     record_notes(s, provider)
     return total
 
 
-def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
+def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -> None:
     tracks = _unique(
         (
             {
-                "provider": key,
+                "provider": identity,
                 "external_id": r.track_id,
                 "name": r.track_name,
                 "country": r.track_country,
@@ -123,7 +161,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
     horses = _unique(
         (
             {
-                "provider": key,
+                "provider": identity,
                 "external_id": h.horse_id,
                 "name": h.horse_name,
                 "sire": h.sire,
@@ -140,12 +178,13 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
     }
     people = _unique(
         (
-            {"provider": key, "role": role, "external_id": pid, "name": name or pid}
+            {"provider": identity, "role": role, "external_id": pid, "name": name or pid}
             for r in races
             for h in r.runners
             for role, pid, name in (
                 ("jockey", h.jockey_id, h.jockey_name),
                 ("trainer", h.trainer_id, h.trainer_name),
+                ("owner", h.owner_id, h.owner_name),
             )
             if pid
         ),
@@ -167,22 +206,43 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         )
     }
 
+    meetings = _unique(
+        ({"track_id": track_ids[r.track_id], "meeting_date": r.race_date, "weather": r.weather} for r in races),
+        "track_id",
+        "meeting_date",
+    )
+    meeting_ids = {
+        (t, d): i
+        for i, t, d in _upsert(
+            s, Meeting, meetings, ["track_id", "meeting_date"], (Meeting.id, Meeting.track_id, Meeting.meeting_date)
+        )
+    }
+
     race_rows = [
         {
             "provider": key,
             "external_id": r.race_id,
             "track_id": track_ids[r.track_id],
+            "meeting_id": meeting_ids[(track_ids[r.track_id], r.race_date)],
             "race_date": r.race_date,
             "race_number": r.race_number,
             "post_time": r.post_time,
             "timezone_uncertain": r.timezone_uncertain,
+            "actual_start": r.actual_start,
             "breed": r.breed,
+            "discipline": r.discipline,
+            "coverage": r.coverage,
+            "official_starters": r.official_starters,
             "surface": r.surface,
             "distance_yards": r.distance_yards,
             "going": r.going,
             "race_class": r.race_class,
             "class_level": r.class_level,
             "purse": r.purse,
+            "currency": r.currency,
+            "claiming_price": r.claiming_price,
+            "restrictions": r.restrictions,
+            "source_url": r.source_url,
             "status": r.status,
             "known_at": r.known_at,
             "known_at_imputed": r.known_at_imputed,
@@ -199,11 +259,15 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
             "horse_id": horse_ids[h.horse_id],
             "jockey_id": person_ids.get(("jockey", h.jockey_id)),
             "trainer_id": person_ids.get(("trainer", h.trainer_id)),
+            "owner_id": person_ids.get(("owner", h.owner_id)),
             "program_number": h.program_number,
             "post_position": h.post_position,
             "age": h.age,
             "sex": h.sex,
             "weight_lbs": h.weight_lbs,
+            "official_rating": h.official_rating,
+            "body_weight_kg": h.body_weight_kg,
+            "body_weight_change_kg": h.body_weight_change_kg,
             "medication": h.medication,
             "equipment": h.equipment,
             "status": EntryStatus.SCRATCHED if h.scratched_at else EntryStatus.ENTERED,
@@ -222,7 +286,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         )
     }
 
-    results, odds, pools, sectionals, payouts, ratings = [], [], [], [], [], []
+    results, odds, pools, sectionals, payouts, ratings, totals = [], [], [], [], [], [], []
     for r in races:
         for h in r.runners:
             eid = entry_ids[(race_ids[r.race_id], horse_ids[h.horse_id])]
@@ -234,6 +298,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
                         "finish_time_s": h.finish_time_s,
                         "beaten_lengths": h.beaten_lengths,
                         "dead_heat": h.dead_heat,
+                        "outcome": h.outcome,
                         "known_at": r.result_known_at,
                         "known_at_imputed": r.result_known_at_imputed,
                     }
@@ -281,6 +346,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
             for p in r.payouts
         )
         rid = race_ids[r.race_id]
+        totals.extend({"race_id": rid, "provider": key, **vars(t)} for t in r.pool_totals)
         ratings.extend(
             {
                 "race_id": rid,
@@ -308,6 +374,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         # A corrected result can name a new winner, so the declared set replaces the old one.
         s.execute(delete(Payout).where(Payout.race_id.in_({p["race_id"] for p in payouts})))
         _upsert(s, Payout, payouts, ["race_id", "pool_type", "combination"])
+    _upsert(s, PoolTotal, totals, ["race_id", "pool_name", "captured_at", "provider"])
     if ratings:
         _upsert(s, Rating, ratings, ["race_id", "entry_id", "source", "metric"])
 
