@@ -1,0 +1,17 @@
+# data is licensed or of unresolved provenance: never commit it
+data/
+backend/data/
+*.rda
+.env
+.env.local
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store

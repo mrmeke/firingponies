@@ -1,0 +1,75 @@
+"""Load one row per runner, with prices as they stood at decision time."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import timedelta
+
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+
+_SQL = """
+SELECT e.id AS entry_id, r.id AS race_id, e.horse_id, e.jockey_id, e.trainer_id, h.sire, h.name AS horse_name,
+       r.track_id, r.race_date, r.post_time, r.breed, r.surface, r.distance_yards, r.going, r.class_level, r.purse,
+       r.status AS race_status, e.post_position, e.program_number, e.age, e.sex, e.weight_lbs, e.medication,
+       e.scratched_at, e.known_at, x.finish_position, x.finish_time_s, x.dead_heat, x.known_at AS result_known_at,
+       (x.entry_id IS NOT NULL) AS has_result,
+       ml.decimal_odds AS ml_odds, lv.decimal_odds AS live_odds,
+       pw.amount AS win_pool, pp.amount AS place_pool, ps.amount AS show_pool,
+       po.return_per_unit AS official_win_return
+FROM races r
+JOIN entries e ON e.race_id = r.id
+JOIN horses h ON h.id = e.horse_id
+LEFT JOIN results x ON x.entry_id = e.id
+LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line'
+    AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) ml ON true
+LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'indicative'
+    AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) lv ON true
+LEFT JOIN pool_snapshots pw ON pw.entry_id = e.id AND pw.pool_type = 'win' AND pw.is_final
+LEFT JOIN pool_snapshots pp ON pp.entry_id = e.id AND pp.pool_type = 'place' AND pp.is_final
+LEFT JOIN pool_snapshots ps ON ps.entry_id = e.id AND ps.pool_type = 'show' AND ps.is_final
+LEFT JOIN payouts po ON po.race_id = r.id AND po.pool_type = 'win' AND po.combination = e.program_number
+WHERE r.status <> 'cancelled' AND (CAST(:provider AS text) IS NULL OR r.provider = :provider)
+ORDER BY r.post_time, r.id, e.post_position NULLS LAST, e.id
+"""
+
+
+def load_frame(s: Session, provider: str | None = None) -> pd.DataFrame:
+    lead = get_settings().decision_minutes_before_post
+    df = pd.read_sql(text(_SQL), s.connection(), params={"lead": lead, "provider": provider})
+    return prepare(df, lead)
+
+
+# A column that is entirely NULL arrives as objects, so numeric columns are coerced explicitly.
+_NUMERIC = (
+    "jockey_id trainer_id distance_yards class_level purse post_position age weight_lbs finish_position "
+    "finish_time_s ml_odds live_odds win_pool place_pool show_pool official_win_return"
+).split()
+
+
+def prepare(df: pd.DataFrame, lead_minutes: int) -> pd.DataFrame:
+    df = df.copy()
+    df[_NUMERIC] = df[_NUMERIC].apply(pd.to_numeric).astype("float64")
+    df["has_result"] = df["has_result"].fillna(False).astype(bool)
+    for c in ("post_time", "result_known_at", "scratched_at", "known_at"):
+        df[c] = pd.to_datetime(df[c], utc=True)
+    df["decision_time"] = df["post_time"] - timedelta(minutes=lead_minutes)
+    # Gone before we decide: never part of the field. Gone after: we would have bet, then been refunded.
+    df = df[~(df["scratched_at"].notna() & (df["scratched_at"] <= df["decision_time"]))].copy()
+    df["late_scratch"] = df["scratched_at"].notna()
+    # A runner we could not have known about at decision time makes the race unusable.
+    late = df["known_at"] > df["decision_time"]
+    df = df[~df["race_id"].isin(df.loc[late, "race_id"])]
+    df = df.sort_values(["post_time", "race_id", "post_position", "entry_id"], kind="stable").reset_index(drop=True)
+    df["field_size"] = df.groupby("race_id")["entry_id"].transform("size")
+    df["won"] = (df["finish_position"] == 1).astype(float)
+    return df
+
+
+def fingerprint(df: pd.DataFrame) -> str:
+    """Identify exactly which data a result came from."""
+    cols = ["entry_id", "race_id", "finish_position", "ml_odds", "live_odds", "win_pool"]
+    return hashlib.sha256(pd.util.hash_pandas_object(df[cols], index=False).values.tobytes()).hexdigest()

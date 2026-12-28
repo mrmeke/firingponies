@@ -1,0 +1,337 @@
+"""Write canonical records to the database. Safe to run repeatedly on the same data."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Iterator
+from itertools import batched
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from ..clock import real_now
+from ..orm import (
+    DataQualityIssue,
+    Entry,
+    EntryChange,
+    EntryStatus,
+    Horse,
+    OddsSnapshot,
+    Payout,
+    Person,
+    PoolSnapshot,
+    Race,
+    RawDocument,
+    Result,
+    Sectional,
+    Track,
+)
+from ..providers.base import Provider, RaceProvider, RaceRecord
+
+TRACKED_FIELDS = ("jockey_id", "trainer_id", "equipment", "medication", "weight_lbs", "post_position")
+
+
+def _upsert(s: Session, model, rows: list[dict], keys: list[str], returning=None, update: bool = True) -> list:
+    """Insert or update. Rows go as parameters, so the statement is compiled once and cached."""
+    if not rows:
+        return []
+    table = model.__table__
+    stmt = insert(table)
+    changes = {c: stmt.excluded[c] for c in rows[0] if c not in keys}
+    if update and changes:
+        stmt = stmt.on_conflict_do_update(index_elements=keys, set_=changes)
+    else:
+        stmt = stmt.on_conflict_do_nothing(index_elements=keys)
+    if returning:
+        stmt = stmt.returning(*(table.c[r.key] for r in returning))
+        return list(s.connection().execute(stmt, rows).all())
+    s.connection().execute(stmt, rows)
+    return []
+
+
+def _unique(rows: Iterable[dict], *keys: str) -> list[dict]:
+    return list({tuple(r[k] for k in keys): r for r in rows}.values())
+
+
+def record_documents(s: Session, provider: Provider) -> None:
+    for location, payload in provider.documents:
+        row = {
+            "provider": provider.key,
+            "location": location,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "bytes": len(payload),
+            "fetched_at": real_now(),
+        }
+        _upsert(s, RawDocument, [row], ["provider", "sha256"], update=False)
+
+
+def record_notes(s: Session, provider: Provider) -> None:
+    """Store parse problems once; the same open note is not repeated on every run."""
+    for n in provider.notes:
+        exists = s.scalar(
+            select(DataQualityIssue.id).where(
+                DataQualityIssue.provider == provider.key,
+                DataQualityIssue.check_name == n.check_name,
+                DataQualityIssue.detail == n.detail,
+                DataQualityIssue.resolved_at.is_(None),
+            )
+        )
+        if exists is None:
+            s.add(
+                DataQualityIssue(
+                    detected_at=real_now(),
+                    provider=provider.key,
+                    check_name=n.check_name,
+                    severity=n.severity,
+                    detail=n.detail,
+                    affected=n.affected,
+                )
+            )
+
+
+def ingest_races(s: Session, provider: RaceProvider, since=None, until=None, batch: int = 500) -> int:
+    total = 0
+    records: Iterator[RaceRecord] = iter(provider.fetch_races(since, until))
+    for chunk in batched(records, batch):
+        _write_batch(s, provider.key, list(chunk))
+        s.flush()
+        total += len(chunk)
+    record_documents(s, provider)
+    record_notes(s, provider)
+    return total
+
+
+def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
+    tracks = _unique(
+        (
+            {
+                "provider": key,
+                "external_id": r.track_id,
+                "name": r.track_name,
+                "country": r.track_country,
+                "anonymised": r.track_anonymised,
+            }
+            for r in races
+        ),
+        "external_id",
+    )
+    track_ids = dict(
+        (ext, i)
+        for i, ext in _upsert(s, Track, tracks, ["provider", "external_id"], (Track.id, Track.external_id))
+    )
+    horses = _unique(
+        (
+            {
+                "provider": key,
+                "external_id": h.horse_id,
+                "name": h.horse_name,
+                "sire": h.sire,
+                "dam": h.dam,
+                "damsire": h.damsire,
+            }
+            for r in races
+            for h in r.runners
+        ),
+        "external_id",
+    )
+    horse_ids = {
+        ext: i for i, ext in _upsert(s, Horse, horses, ["provider", "external_id"], (Horse.id, Horse.external_id))
+    }
+    people = _unique(
+        (
+            {"provider": key, "role": role, "external_id": pid, "name": name or pid}
+            for r in races
+            for h in r.runners
+            for role, pid, name in (
+                ("jockey", h.jockey_id, h.jockey_name),
+                ("trainer", h.trainer_id, h.trainer_name),
+            )
+            if pid
+        ),
+        "role",
+        "external_id",
+    )
+    person_ids = {
+        (role, ext): i
+        for i, role, ext in (
+            _upsert(
+                s,
+                Person,
+                people,
+                ["provider", "role", "external_id"],
+                (Person.id, Person.role, Person.external_id),
+            )
+            if people
+            else []
+        )
+    }
+
+    race_rows = [
+        {
+            "provider": key,
+            "external_id": r.race_id,
+            "track_id": track_ids[r.track_id],
+            "race_date": r.race_date,
+            "race_number": r.race_number,
+            "post_time": r.post_time,
+            "timezone_uncertain": r.timezone_uncertain,
+            "breed": r.breed,
+            "surface": r.surface,
+            "distance_yards": r.distance_yards,
+            "going": r.going,
+            "race_class": r.race_class,
+            "class_level": r.class_level,
+            "purse": r.purse,
+            "status": r.status,
+            "known_at": r.known_at,
+            "known_at_imputed": r.known_at_imputed,
+        }
+        for r in races
+    ]
+    race_ids = {
+        ext: i for i, ext in _upsert(s, Race, race_rows, ["provider", "external_id"], (Race.id, Race.external_id))
+    }
+
+    entry_rows = [
+        {
+            "race_id": race_ids[r.race_id],
+            "horse_id": horse_ids[h.horse_id],
+            "jockey_id": person_ids.get(("jockey", h.jockey_id)),
+            "trainer_id": person_ids.get(("trainer", h.trainer_id)),
+            "program_number": h.program_number,
+            "post_position": h.post_position,
+            "age": h.age,
+            "sex": h.sex,
+            "weight_lbs": h.weight_lbs,
+            "medication": h.medication,
+            "equipment": h.equipment,
+            "status": EntryStatus.SCRATCHED if h.scratched_at else EntryStatus.ENTERED,
+            "scratched_at": h.scratched_at,
+            "known_at": h.known_at,
+            "known_at_imputed": h.known_at_imputed,
+        }
+        for r in races
+        for h in r.runners
+    ]
+    _log_changes(s, key, entry_rows)
+    entry_ids = {
+        (rid, hid): i
+        for i, rid, hid in _upsert(
+            s, Entry, entry_rows, ["race_id", "horse_id"], (Entry.id, Entry.race_id, Entry.horse_id)
+        )
+    }
+
+    results, odds, pools, sectionals, payouts = [], [], [], [], []
+    for r in races:
+        for h in r.runners:
+            eid = entry_ids[(race_ids[r.race_id], horse_ids[h.horse_id])]
+            if h.has_result and r.result_known_at:
+                results.append(
+                    {
+                        "entry_id": eid,
+                        "finish_position": h.finish_position,
+                        "finish_time_s": h.finish_time_s,
+                        "beaten_lengths": h.beaten_lengths,
+                        "dead_heat": h.dead_heat,
+                        "known_at": r.result_known_at,
+                        "known_at_imputed": r.result_known_at_imputed,
+                    }
+                )
+            odds.extend(
+                {
+                    "entry_id": eid,
+                    "provider": key,
+                    "kind": o.kind,
+                    "decimal_odds": o.decimal_odds,
+                    "captured_at": o.captured_at,
+                    "captured_at_imputed": o.captured_at_imputed,
+                }
+                for o in h.odds
+            )
+            pools.extend(
+                {
+                    "entry_id": eid,
+                    "provider": key,
+                    "pool_type": p.pool_type,
+                    "amount": p.amount,
+                    "is_final": p.is_final,
+                    "captured_at": p.captured_at,
+                }
+                for p in h.pools
+            )
+            sectionals.extend(
+                {
+                    "entry_id": eid,
+                    "call_index": c.call_index,
+                    "distance_yards": c.distance_yards,
+                    "elapsed_s": c.elapsed_s,
+                    "position": c.position,
+                }
+                for c in h.sectionals
+            )
+        payouts.extend(
+            {
+                "race_id": race_ids[r.race_id],
+                "pool_type": p.pool_type,
+                "combination": p.combination,
+                "return_per_unit": p.return_per_unit,
+                "known_at": p.known_at,
+            }
+            for p in r.payouts
+        )
+    if results:
+        _upsert(s, Result, results, ["entry_id"])
+    if odds:
+        _upsert(s, OddsSnapshot, odds, ["entry_id", "kind", "captured_at", "provider"])
+    if pools:
+        _upsert(s, PoolSnapshot, pools, ["entry_id", "pool_type", "captured_at", "provider"])
+    if sectionals:
+        _upsert(s, Sectional, sectionals, ["entry_id", "call_index"])
+    if payouts:
+        _upsert(s, Payout, payouts, ["race_id", "pool_type", "combination"])
+
+
+def _log_changes(s: Session, key: str, rows: list[dict]) -> None:
+    """Record what changed on a card since we last saw it, before the upsert overwrites it."""
+    race_ids = {r["race_id"] for r in rows}
+    existing = {(e.race_id, e.horse_id): e for e in s.scalars(select(Entry).where(Entry.race_id.in_(race_ids)))}
+    for r in rows:
+        old = existing.get((r["race_id"], r["horse_id"]))
+        if old is None:
+            continue
+        if r["scratched_at"] and old.status is not EntryStatus.SCRATCHED:
+            s.add(
+                EntryChange(
+                    race_id=r["race_id"],
+                    entry_id=old.id,
+                    field="status",
+                    old_value="entered",
+                    new_value="scratched",
+                    known_at=r["scratched_at"],
+                    source=key,
+                )
+            )
+        for f in TRACKED_FIELDS:
+            before, after = getattr(old, f), r[f]
+            if before != after and after is not None:
+                s.add(
+                    EntryChange(
+                        race_id=r["race_id"],
+                        entry_id=old.id,
+                        field=f,
+                        old_value=None if before is None else str(before),
+                        new_value=str(after),
+                        known_at=real_now(),
+                        source=key,
+                    )
+                )
+    s.flush()
+    s.expire_all()  # the upsert below bypasses the identity map
+
+
+def counts(s: Session) -> dict[str, int]:
+    return {
+        m.__tablename__: s.scalar(select(func.count()).select_from(m)) or 0
+        for m in (Track, Race, Entry, Horse, Person, Result, OddsSnapshot, PoolSnapshot)
+    }

@@ -1,0 +1,84 @@
+# 5. Validation protocol
+
+**Written before any model was fitted to real data.** The git history shows this file committed before
+the first report. Changes after that are listed at the bottom with a reason.
+
+## Question
+
+Can a model using only information available before the race forecast winners better than (a) the
+morning line and (b) the final betting market, and would betting on it have made money after takeout?
+
+## Data
+
+`ohenery` `race_data`: 4,484 usable races, March 2019. Thoroughbred races are the primary analysis.
+Harness races are run separately as a second check. A race with no recorded winner cannot be scored and
+is excluded for every model. A race with a missing morning line is kept: the morning-line benchmark falls
+back to equal chances there, and the models treat the missing value as average.
+
+## Timing rules
+
+- Decision time is 10 minutes before post.
+- Every input must have been knowable strictly before decision time. Results count as known 15 minutes
+  after post (assumed; the source has no timestamp).
+- Final pools and odds are used to **score** and **settle**, never to predict or to choose a bet.
+
+## Splits
+
+Walk-forward by race day, expanding window. Never shuffled.
+
+1. Days 1–5: training only.
+2. From day 6: fit base models on all earlier days, predict that day.
+3. From day 9: fit the ensemble weights and calibration on out-of-sample predictions from day 6 up to
+   the day before. Predict that day.
+4. Score every model on the same races: day 9 onward.
+
+## Models
+
+Each is fitted with two feature sets: `fundamental` (no market) and `prerace` (adds the morning line).
+
+| Model | Notes |
+|---|---|
+| Logistic regression | scikit-learn, L2, normalised within each race |
+| Gradient-boosted trees | LightGBM with a softmax-over-the-race objective; tree count by early stopping on the last training days |
+| Random forest | scikit-learn, normalised within each race |
+| Bayesian conditional logit | Gaussian prior, strength set by marginal likelihood, Laplace posterior |
+| Ensemble | Log-linear pool of the four, weights fitted out of sample and shrunk to equal |
+
+Benchmarks: equal chance; morning line; final win pool share.
+
+Diagnostic only: **market blend**, the ensemble combined with final pool share. It shows whether the
+model knows anything the final market does not. It cannot be bet, because final odds are not known in time.
+
+## Measures
+
+- **Primary: log loss per race**, as a difference from the morning line, with a 95% interval from
+  resampling track-days (races on the same card are not independent).
+- Secondary: Brier score, calibration error and slope, top-pick win rate.
+
+## Betting rules (fixed in advance)
+
+Flat $10 unless stated. The bet joins the pool, so it lowers its own price. Takeout 17% with
+10-cent breakage, both assumed; also reported at 15%, 20% and 22%.
+
+| Strategy | Rule | Achievable? |
+|---|---|---|
+| `edge_flat` | Bet when ensemble probability x morning-line odds exceeds 1.20 | Yes |
+| `edge_kelly` | Same selections, quarter-Kelly, at most 2% of bankroll | Yes |
+| `top_pick` | Ensemble's top choice in every race | Yes |
+| `bench_ml_favourite` | Morning-line favourite in every race | Yes |
+| `bench_every_runner` | Every runner in every race | Yes |
+| `lookahead_edge` | Ensemble probability x **final** odds exceeds 1.20 | **No.** Shows how much cheating flatters a backtest |
+
+Only tracks whose median win pool on *earlier* days was at least $5,000 are eligible, since a $10 bet in a
+$300 pool is not a test of anything.
+
+## How results will be read
+
+- Three weeks is far too short to establish profitability. A return with an interval that includes zero is
+  "no evidence of an edge", whatever its sign.
+- Six strategies are tested. One looking good by luck is expected; no single winner will be promoted.
+- If the ensemble does not beat the morning line, the report says so.
+
+## Changes since first commit
+
+None.
