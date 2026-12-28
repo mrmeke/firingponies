@@ -86,7 +86,7 @@ Outside Britain, Ireland, France and South Korea these are mostly each country's
 | Turf Paradise | 1 | 11 | 2015-02-18 to 2015-02-18 | 0 |
 | Turfway Park | 26 | 279 | 2015-02-28 to 2026-03-21 | 6 |
 | Charles Town | 26 | 231 | 2015-04-18 to 2026-08-29 | 0 |
-| Mountaineer | 0 | 0 | none | 0 |
+| Mountaineer | 19 | 151 | 2015-04-05 to 2026-08-09 | 0 |
 | Penn National | 13 | 95 | 2015-05-30 to 2025-06-28 | 0 |
 | Mahoning Valley | 2 | 19 | 2017-11-20 to 2019-12-28 | 0 |
 | Thistledown | 10 | 82 | 2015-06-20 to 2025-06-21 | 0 |
