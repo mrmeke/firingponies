@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -261,6 +261,12 @@ def model_monitor(s: Db, run_id: int) -> list[dict]:
     return daily_log_loss(s, run_id, now())
 
 
+def _named(importance: dict) -> dict:
+    from ..features.builder import LABELS
+
+    return {m: [{**x, "label": LABELS.get(x["feature"], x["feature"])} for x in rows] for m, rows in importance.items()}
+
+
 @app.get("/backtests")
 def backtests(s: Db) -> list[dict]:
     return [
@@ -269,7 +275,7 @@ def backtests(s: Db) -> list[dict]:
             "name": b.name,
             "created_at": b.created_at.isoformat(),
             "fingerprint": b.dataset_fingerprint,
-            "config": b.config,
+            "config": {**b.config, "importance": _named(b.config.get("importance") or {})},
             "model_metrics": b.model_metrics,
             "strategies": b.strategies,
             "warnings": b.warnings,
@@ -426,30 +432,30 @@ def audit_log(s: Db, limit: Annotated[int, Query(ge=1, le=500)] = 100) -> dict:
 
 @app.get("/quality")
 def quality(s: Db, include_resolved: bool = False) -> list[dict]:
-    q = select(DataQualityIssue)
+    """One line per check and source, worst first."""
+    i = DataQualityIssue
+    q = select(i.check_name, i.severity, i.provider, func.sum(i.affected), func.max(i.detail), func.max(i.detected_at))
     if not include_resolved:
-        q = q.where(DataQualityIssue.resolved_at.is_(None))
+        q = q.where(i.resolved_at.is_(None))
     order = {"critical": 0, "warning": 1, "info": 2}
-    rows = s.scalars(q.order_by(DataQualityIssue.detected_at.desc()).limit(500)).all()
+    rows = s.execute(q.group_by(i.check_name, i.severity, i.provider)).all()
     return [
         {
-            "id": i.id,
-            "check": i.check_name,
-            "severity": i.severity,
-            "provider": i.provider,
-            "affected": i.affected,
-            "detail": i.detail,
-            "detected_at": i.detected_at.isoformat(),
-            "resolved_at": i.resolved_at.isoformat() if i.resolved_at else None,
+            "check": check,
+            "severity": severity,
+            "provider": provider,
+            "affected": int(affected or 0),
+            "detail": detail,
+            "detected_at": at.isoformat(),
         }
-        for i in sorted(rows, key=lambda i: order.get(i.severity, 3))
+        for check, severity, provider, affected, detail, at in sorted(rows, key=lambda r: (order.get(r[1], 3), -r[3]))
     ]
 
 
 @app.get("/coverage")
 def data_coverage(s: Db) -> dict:
     """Totals, and how full each field is by source."""
-    return cache.cached("coverage", 1800, lambda: {"summary": coverage.summary(s), "fields": coverage.fields(s)})
+    return cache.cached("coverage", 6 * 3600, lambda: {"summary": coverage.summary(s), "fields": coverage.fields(s)})
 
 
 @app.get("/sources")

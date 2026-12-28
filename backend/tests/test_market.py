@@ -80,3 +80,15 @@ def test_devig_methods():
 def test_edge():
     assert odds.edge(0.25, 4.0) == pytest.approx(0)
     assert odds.edge(0.25, 5.0) == pytest.approx(0.25)
+
+
+def test_measured_takeout_follows_the_country_and_the_date():
+    from datetime import date
+
+    from firingponies.market.settlement import measured_takeout
+
+    assert measured_takeout("KOR", date(2024, 5, 1)) == 0.2
+    assert measured_takeout("FRA", date(2025, 12, 31)) == 0.165
+    assert measured_takeout("FRA", date(2026, 1, 1)) == 0.155
+    assert measured_takeout("USA", date(2026, 1, 1)) is None
+    assert measured_takeout(None, date(2026, 1, 1)) is None

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from firingponies.api.main import app
 from firingponies.db import get_session
 from firingponies.notice import NOTICE
-from firingponies.orm import ModelRun, OwnRating, Prediction
+from firingponies.orm import DataQualityIssue, ModelRun, OwnRating, Prediction
 from firingponies.providers.base import RatingRecord
 
 FINISH = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -175,6 +175,8 @@ def test_filters_narrow_the_card_and_point_to_the_nearest_race_day(api, race):
         assert api.get("/races", params={"day": day, **miss}).json() == [], miss
     before = (POST - timedelta(days=9)).date().isoformat()
     assert api.get("/days", params={"day": before}).json()["next"] == day
+    assert api.get("/days", params={"day": day}).json()["last_priced"] == day
+    assert api.get("/days", params={"day": before}).json()["last_priced"] is None
     assert "thoroughbred" in api.get("/filters").json()["disciplines"]
 
 
@@ -220,3 +222,18 @@ def test_model_monitor_scores_only_public_results_and_compares_on_priced_races(a
     s.flush()
     (d,) = api.get(f"/models/{run}/monitor").json()
     assert d["priced_races"] == 1 and d["early_price"] == pytest.approx(d["model_priced"])
+
+
+def test_problems_are_shown_once_per_check_and_source(api, s):
+    for detail in ("race 1", "race 2"):
+        s.add(
+            DataQualityIssue(
+                check_name="gap", severity="warning", provider="x", affected=2, detail=detail, detected_at=POST
+            )
+        )
+    s.add(
+        DataQualityIssue(check_name="bad", severity="critical", provider="x", affected=1, detail="z", detected_at=POST)
+    )
+    s.flush()
+    rows = api.get("/quality").json()
+    assert [(r["check"], r["affected"]) for r in rows] == [("bad", 1), ("gap", 4)]

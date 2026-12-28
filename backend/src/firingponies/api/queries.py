@@ -16,7 +16,7 @@ from ..clock import now
 from ..ingest import register
 from ..market import odds as odds_math
 from ..market.pools import win_odds_from_pool
-from ..market.settlement import rules_for
+from ..market.settlement import measured_takeout, rules_for
 from ..ml.montecarlo import expected_rank, summarise
 from ..orm import (
     BacktestBet,
@@ -98,7 +98,18 @@ def nearest_days(s: Session, day: date, filters: dict) -> dict:
         ),
         {"day": day, "now": now(), **args},
     ).one()
-    return {"previous": row[0].isoformat() if row[0] else None, "next": row[1].isoformat() if row[1] else None}
+    priced = s.execute(
+        text(
+            f"""SELECT r.race_date FROM races r JOIN tracks t ON t.id = r.track_id
+                WHERE r.known_at <= :now AND r.race_date <= :day{where} AND EXISTS (
+                    SELECT 1 FROM entries e JOIN odds_snapshots o ON o.entry_id = e.id
+                    WHERE e.race_id = r.id AND o.kind IN ('indicative', 'morning_line'))
+                ORDER BY r.race_date DESC LIMIT 1"""
+        ),
+        {"day": day, "now": now(), **args},
+    ).scalar()
+    found = {"previous": row[0], "next": row[1], "last_priced": priced}
+    return {k: v and v.isoformat() for k, v in found.items()}
 
 
 def calendar(s: Session, start: date, days: int, **filters) -> list[dict]:
@@ -357,7 +368,7 @@ def race_detail(s: Session, race_id: int) -> dict | None:
         ],
         "win_pool": total or None,
         "takeout": rules.takeout,
-        "takeout_assumed": True if r.track.anonymised else _takeout_is_assumed(s, r.track_id),
+        "takeout_basis": _takeout_basis(s, r),
         "results_public": show_results,
         "model_run_id": run_id if preds else None,
         "prediction_as_of": min(p.as_of for p in preds.values()).isoformat() if preds else None,
@@ -397,15 +408,15 @@ def _rating(x: Rating) -> dict:
     }
 
 
-def _takeout_is_assumed(s: Session, track_id: int) -> bool:
-    row = s.execute(
-        text(
-            "SELECT is_assumption FROM takeout_schedules WHERE pool_type = 'win'"
-            " AND (track_id = :t OR track_id IS NULL) ORDER BY track_id NULLS LAST LIMIT 1"
-        ),
-        {"t": track_id},
+def _takeout_basis(s: Session, r: Race) -> str:
+    """published by the track, measured from the odds of past races, or assumed."""
+    published = s.execute(
+        text("SELECT 1 FROM takeout_schedules WHERE pool_type = 'win' AND track_id = :t AND NOT is_assumption LIMIT 1"),
+        {"t": r.track_id},
     ).first()
-    return True if row is None else bool(row[0])
+    if published and not r.track.anonymised:
+        return "published"
+    return "measured" if measured_takeout(r.track.country, r.race_date) is not None else "assumed"
 
 
 def _implied(entries: list[Entry], latest: dict, kind: OddsKind, method=odds_math.power) -> dict[int, float]:

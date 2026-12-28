@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -19,8 +19,17 @@ from ..orm import (
     Race,
     RaceStatus,
     TakeoutSchedule,
+    Track,
 )
 from .pools import PoolRules, paying_places, share_pool_returns, winning_selections
+
+# Win takeout measured from the final odds of every race held (1 - 1 / sum of inverse odds), rounding included.
+# Korea: 20.0% in each year from 2021 to 2026, 13,007 races. France: 16.5% from 2022 to 2025, 40,541 races, and
+# 15.5% in 2026, 3,354 races.
+MEASURED = {
+    "KOR": [(date.min, 0.200)],
+    "FRA": [(date(2026, 1, 1), 0.155), (date.min, 0.165)],
+}
 
 
 @dataclass(frozen=True)
@@ -42,10 +51,18 @@ def rules_for(s: Session, track_id: int, pool_type: PoolType, on) -> PoolRules:
         for r in rows
         if (r.effective_from is None or r.effective_from <= on) and (r.effective_to is None or r.effective_to >= on)
     ]
-    if not valid:
+    best = max(valid, key=lambda r: (r.track_id is not None, r.effective_from or on.min), default=None)
+    if (best is None or best.track_id is None) and pool_type is PoolType.WIN:
+        rate = measured_takeout(s.scalar(select(Track.country).where(Track.id == track_id)), on)
+        if rate is not None:
+            return PoolRules(takeout=rate)
+    if best is None:
         return PoolRules(takeout=get_settings().default_win_takeout)
-    best = max(valid, key=lambda r: (r.track_id is not None, r.effective_from or on.min))
     return PoolRules(best.rate, best.breakage_unit, best.minimum_return)
+
+
+def measured_takeout(country: str | None, on: date) -> float | None:
+    return next((rate for start, rate in MEASURED.get(country, ()) if on >= start), None)
 
 
 def settle_entry(s: Session, entry_id: int, pool: PoolType, stake: float, at: datetime) -> Outcome | None:
