@@ -44,7 +44,9 @@ def dataset_path() -> Path:
 
 def download(source: Path | None = None) -> Path:
     """Fetch the pinned file, or copy a local one, and verify its hash either way."""
-    payload = source.read_bytes() if source else httpx.get(URL, follow_redirects=True, timeout=60).raise_for_status().content
+    payload = (
+        source.read_bytes() if source else httpx.get(URL, follow_redirects=True, timeout=60).raise_for_status().content
+    )
     digest = hashlib.sha256(payload).hexdigest()
     if digest != SHA256:
         raise ValueError(f"hash mismatch: expected {SHA256}, got {digest}")

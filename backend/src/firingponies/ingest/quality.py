@@ -134,9 +134,7 @@ def run_checks(s: Session) -> dict[str, int]:
             stale.resolved_at = moment
     _check_freshness(s, moment)
     s.flush()
-    rows = s.execute(
-        text("SELECT severity, count(*) FROM data_quality_issues WHERE resolved_at IS NULL GROUP BY 1")
-    )
+    rows = s.execute(text("SELECT severity, count(*) FROM data_quality_issues WHERE resolved_at IS NULL GROUP BY 1"))
     return {k: int(v) for k, v in rows}
 
 

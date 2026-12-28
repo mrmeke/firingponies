@@ -1,0 +1,152 @@
+import numpy as np
+import pandas as pd
+import pytest
+from synthetic import make
+
+from firingponies.backtest import walkforward as wf
+from firingponies.backtest.simulator import (
+    STRATEGIES,
+    SimConfig,
+    Strategy,
+    attach_prices,
+    run_all,
+    simulate,
+    summarise_bets,
+)
+from firingponies.market.pools import PoolRules
+from firingponies.ml.groups import Groups
+
+FAST = wf.Protocol()
+EVERY = next(s for s in STRATEGIES if s.name == "bench_every_runner")
+
+
+@pytest.fixture(scope="module")
+def signal():
+    return wf.run(make(days=14, races_per_day=48, horses=300, seed=2), FAST)
+
+
+def test_ensemble_beats_a_noisy_line_when_there_is_something_to_learn(signal):
+    m = signal.metrics["models"]
+    assert m["prerace:ensemble"]["vs_morning_line"]["high"] < 0
+    assert 0.8 < m["prerace:ensemble"]["calibration_slope"] < 1.25
+
+
+def test_probabilities_and_intervals_are_coherent(signal):
+    d = signal.predictions
+    g = Groups(d["race_id"].to_numpy())
+    for c in wf.model_columns():
+        assert g.sum(d[c].to_numpy()) == pytest.approx(np.ones(g.count))
+    assert (d["p_low"] <= d["p_high"]).all()
+    assert (d["prerace:ensemble"] <= d["p_place"]).all() and (d["p_place"] <= d["p_show"]).all()
+
+
+def test_no_model_finds_an_edge_in_a_pure_lottery():
+    """The leak detector. With random winners, beating equal chance would mean seeing the answer."""
+    r = wf.run(make(days=14, races_per_day=48, seed=4, signal=False), FAST)
+    equal = r.metrics["models"]["equal"]["log_loss"]
+    for name in ("fundamental:ensemble", "prerace:ensemble", "prerace:gbm", "prerace:forest", "prerace:bayes"):
+        assert r.metrics["models"][name]["log_loss"] > equal - 0.01
+
+
+def frame(**changes):
+    d = make(days=8, races_per_day=12, horses=200, seed=9)
+    d["prerace:ensemble"] = 1 / d["field_size"]
+    for k, v in changes.items():
+        d[k] = v
+    return d
+
+
+def test_backing_everything_returns_about_one_minus_takeout_for_a_calibrated_crowd():
+    d = make(days=60, races_per_day=48, horses=400, seed=11, noise_market=0.0)
+    d["prerace:ensemble"] = 1 / d["field_size"]
+    cfg = SimConfig(bankroll=1e9, rules=PoolRules(0.17, 0, 0), min_prior_track_pool=0)
+    bets = simulate(attach_prices(d, d, cfg), EVERY, cfg)
+    s = summarise_bets(bets, cfg.bankroll)
+    assert s["roi_low"] - 0.02 < -0.17 < s["roi_high"] + 0.02
+
+
+def test_decision_uses_the_early_price_and_settlement_the_final_pool():
+    d = frame()
+    cfg = SimConfig(min_prior_track_pool=0)
+    priced = attach_prices(d, d, cfg)
+    assert priced["decision_odds"].equals(priced["ml_odds"].rename("decision_odds"))
+    bets = simulate(priced, EVERY, cfg)
+    w = bets[bets["returned"] > 0].iloc[0]
+    assert w["returned"] / w["stake"] == pytest.approx(w["final_odds"], abs=0.35)  # own bet and breakage only
+    assert w["returned"] / w["stake"] != pytest.approx(w["decision_odds"], abs=1e-6)
+
+
+def test_live_price_replaces_the_morning_line_when_present():
+    d = frame()
+    d["live_odds"] = 9.0
+    assert (attach_prices(d, d, SimConfig())["decision_odds"] == 9.0).all()
+
+
+def test_track_filter_uses_earlier_days_only():
+    d = frame()
+    first = d["race_date"].min()
+    priced = attach_prices(d, d, SimConfig(min_prior_track_pool=1))
+    assert not priced.loc[priced["race_date"] == first, "eligible"].any()
+    assert priced.loc[priced["race_date"] == d["race_date"].max(), "eligible"].all()
+
+
+def test_late_scratch_is_refunded():
+    d = frame()
+    row = d.index[d["race_date"] == sorted(d["race_date"].unique())[1]][0]  # day one has no pool history
+    d.loc[row, "late_scratch"] = True
+    cfg = SimConfig(min_prior_track_pool=0)
+    bets = simulate(attach_prices(d, d, cfg), EVERY, cfg)
+    refund = bets[bets["entry_id"] == d.loc[row, "entry_id"]].iloc[0]
+    assert refund["payout_source"] == "refund" and refund["returned"] == refund["stake"]
+
+
+def test_official_payout_beats_a_derived_one():
+    d = frame()
+    d.loc[d["won"] == 1, "official_win_return"] = 7.7
+    cfg = SimConfig(min_prior_track_pool=0)
+    bets = simulate(attach_prices(d, d, cfg), EVERY, cfg)
+    winners = bets[bets["returned"] > 0]
+    assert (winners["payout_source"] == "official").all()
+    assert (winners["returned"] / winners["stake"]).to_numpy() == pytest.approx(7.7)
+
+
+def test_money_adds_up_and_cannot_be_overspent():
+    d = frame()
+    cfg = SimConfig(bankroll=200, min_prior_track_pool=0, stop_when_broke=True)
+    bets = simulate(attach_prices(d, d, cfg), EVERY, cfg)
+    s = summarise_bets(bets, cfg.bankroll)
+    assert s["equity"][-1]["balance"] == pytest.approx(200 + s["profit"])
+    cash = pd.concat(
+        [
+            pd.DataFrame({"t": bets["placed_at"], "o": 1, "x": -bets["stake"]}),
+            pd.DataFrame({"t": bets["settled_at"], "o": 0, "x": bets["returned"]}),
+        ]
+    ).sort_values(["t", "o"], kind="stable")
+    assert 200 + cash["x"].cumsum().min() >= -1e-9
+
+
+def test_flat_stakes_are_not_cut_short_but_ruin_is_reported():
+    d = frame()
+    cfg = SimConfig(bankroll=200, min_prior_track_pool=0)
+    priced = attach_prices(d, d, cfg)
+    bets = simulate(priced, EVERY, cfg)
+    assert len(bets) == int((priced["eligible"] & ~priced["late_scratch"]).sum())
+    assert summarise_bets(bets, cfg.bankroll)["bankroll_gone_on"] is not None
+
+
+def test_kelly_never_exceeds_the_cap():
+    d = frame()
+    cfg = SimConfig(bankroll=1000, min_prior_track_pool=0)
+    st = Strategy("k", "", lambda e: pd.Series(True, index=e.index), kelly_fraction=1.0, max_fraction=0.02)
+    bets = simulate(attach_prices(d, d, cfg), st, cfg)
+    if len(bets):
+        assert bets["stake"].iloc[0] <= 20
+
+
+def test_run_all_reports_every_strategy_and_flags_the_unachievable_one(signal):
+    out = run_all(signal.predictions, signal.predictions, SimConfig(min_prior_track_pool=0))
+    assert "prerace:ensemble vs morning_line_rescaled" in signal.metrics["comparisons"]
+    assert set(out["strategies"]) == {s.name for s in STRATEGIES}
+    assert not out["strategies"]["lookahead_edge"]["achievable"]
+    roi = out["strategies"]["bench_every_runner"]["roi_by_takeout"]
+    assert roi["0.00"] > roi["0.15"] > roi["0.22"]

@@ -77,7 +77,9 @@ class CsvBundleProvider(RaceProvider):
         races = self._read("races.csv", RACES_REQUIRED)
         runners = self._read("runners.csv", RUNNERS_REQUIRED)
         odds = self._read("odds.csv", {"race_id", "horse_id", "kind", "captured_at"}, True)
-        payouts = self._read("payouts.csv", {"race_id", "pool_type", "combination", "return_per_unit", "known_at"}, True)
+        payouts = self._read(
+            "payouts.csv", {"race_id", "pool_type", "combination", "return_per_unit", "known_at"}, True
+        )
         by_race = dict(tuple(runners.groupby("race_id")))
         odds_by = dict(tuple(odds.groupby(["race_id", "horse_id"]))) if odds is not None else {}
         pay_by = dict(tuple(payouts.groupby("race_id"))) if payouts is not None else {}

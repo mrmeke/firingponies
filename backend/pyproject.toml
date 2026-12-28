@@ -20,7 +20,7 @@ dependencies = [
   "numpy>=2.1",
   "pandas>=2.2",
   "scipy>=1.14",
-  "scikit-learn>=1.6",
+  "scikit-learn>=1.10",
   "lightgbm>=4.5",
 ]
 
@@ -42,9 +42,12 @@ testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]
-line-length = 110
+line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/firingponies/news/extract.py" = ["E501"]  # one rule per line reads better than wrapped patterns

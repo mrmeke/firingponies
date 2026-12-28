@@ -19,7 +19,7 @@ from .speed import speed_figures
 
 FORBIDDEN = {
     "win_pool", "place_pool", "show_pool", "official_win_return", "finish_position", "finish_time_s",
-    "won", "dead_heat", "result_known_at", "has_result", "late_scratch", "final_prob",
+    "final_price", "won", "dead_heat", "result_known_at", "has_result", "late_scratch", "final_prob",
 }  # fmt: skip
 
 # Pseudo-starts at an average result, so three wins from three starts is not read as certainty.

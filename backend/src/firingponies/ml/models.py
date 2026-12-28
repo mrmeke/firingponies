@@ -34,15 +34,15 @@ def _scale(X: np.ndarray) -> np.ndarray:
 class Logistic(RaceModel):
     name = "logistic"
 
-    def __init__(self, C: float = 0.1) -> None:
-        self.C = C
+    def __init__(self, alpha: float = 10.0) -> None:
+        self.alpha = alpha
 
     def fit(self, X, race, won, day):
         self.scale = _scale(X)
         g = Groups(race)
         # Field size sets the base rate, so it enters as a feature and cancels when normalised.
         Z = np.column_stack([X / self.scale, np.log(g.spread(g.sizes))])
-        self.m = LogisticRegression(C=self.C, max_iter=1000).fit(Z, won)
+        self.m = LogisticRegression(alpha=self.alpha, max_iter=1000).fit(Z, won)
         return self
 
     def predict(self, X, race):

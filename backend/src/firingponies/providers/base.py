@@ -108,6 +108,19 @@ class PayoutRecord:
 
 
 @dataclass
+class RatingRecord:
+    source: str
+    metric: str
+    value: float
+    published_before_race: bool
+    known_at: datetime
+    horse_id: str | None = None  # None = a rating of the race itself
+    known_at_imputed: bool = False
+    source_url: str | None = None
+    notes: str | None = None
+
+
+@dataclass
 class RaceRecord:
     race_id: str
     track_id: str
@@ -132,6 +145,7 @@ class RaceRecord:
     result_known_at: datetime | None = None
     result_known_at_imputed: bool = False
     payouts: list[PayoutRecord] = field(default_factory=list)
+    ratings: list[RatingRecord] = field(default_factory=list)
 
 
 @dataclass

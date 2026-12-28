@@ -17,7 +17,7 @@ SELECT e.id AS entry_id, r.id AS race_id, e.horse_id, e.jockey_id, e.trainer_id,
        r.status AS race_status, e.post_position, e.program_number, e.age, e.sex, e.weight_lbs, e.medication,
        e.scratched_at, e.known_at, x.finish_position, x.finish_time_s, x.dead_heat, x.known_at AS result_known_at,
        (x.entry_id IS NOT NULL) AS has_result,
-       ml.decimal_odds AS ml_odds, lv.decimal_odds AS live_odds,
+       ml.decimal_odds AS ml_odds, lv.decimal_odds AS live_odds, fo.decimal_odds AS final_price,
        pw.amount AS win_pool, pp.amount AS place_pool, ps.amount AS show_pool,
        po.return_per_unit AS official_win_return
 FROM races r
@@ -28,6 +28,8 @@ LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = 
     AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) ml ON true
 LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'indicative'
     AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) lv ON true
+LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'final'
+    ORDER BY captured_at DESC LIMIT 1) fo ON true
 LEFT JOIN pool_snapshots pw ON pw.entry_id = e.id AND pw.pool_type = 'win' AND pw.is_final
 LEFT JOIN pool_snapshots pp ON pp.entry_id = e.id AND pp.pool_type = 'place' AND pp.is_final
 LEFT JOIN pool_snapshots ps ON ps.entry_id = e.id AND ps.pool_type = 'show' AND ps.is_final
@@ -46,7 +48,7 @@ def load_frame(s: Session, provider: str | None = None) -> pd.DataFrame:
 # A column that is entirely NULL arrives as objects, so numeric columns are coerced explicitly.
 _NUMERIC = (
     "jockey_id trainer_id distance_yards class_level purse post_position age weight_lbs finish_position "
-    "finish_time_s ml_odds live_odds win_pool place_pool show_pool official_win_return"
+    "finish_time_s ml_odds live_odds final_price win_pool place_pool show_pool official_win_return"
 ).split()
 
 
@@ -71,5 +73,5 @@ def prepare(df: pd.DataFrame, lead_minutes: int) -> pd.DataFrame:
 
 def fingerprint(df: pd.DataFrame) -> str:
     """Identify exactly which data a result came from."""
-    cols = ["entry_id", "race_id", "finish_position", "ml_odds", "live_odds", "win_pool"]
+    cols = ["entry_id", "race_id", "finish_position", "ml_odds", "live_odds", "final_price", "win_pool"]
     return hashlib.sha256(pd.util.hash_pandas_object(df[cols], index=False).values.tobytes()).hexdigest()

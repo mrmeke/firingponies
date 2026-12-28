@@ -22,6 +22,7 @@ from ..orm import (
     Person,
     PoolSnapshot,
     Race,
+    Rating,
     RawDocument,
     Result,
     Sectional,
@@ -117,8 +118,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         "external_id",
     )
     track_ids = dict(
-        (ext, i)
-        for i, ext in _upsert(s, Track, tracks, ["provider", "external_id"], (Track.id, Track.external_id))
+        (ext, i) for i, ext in _upsert(s, Track, tracks, ["provider", "external_id"], (Track.id, Track.external_id))
     )
     horses = _unique(
         (
@@ -222,7 +222,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         )
     }
 
-    results, odds, pools, sectionals, payouts = [], [], [], [], []
+    results, odds, pools, sectionals, payouts, ratings = [], [], [], [], [], []
     for r in races:
         for h in r.runners:
             eid = entry_ids[(race_ids[r.race_id], horse_ids[h.horse_id])]
@@ -280,6 +280,22 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
             }
             for p in r.payouts
         )
+        rid = race_ids[r.race_id]
+        ratings.extend(
+            {
+                "race_id": rid,
+                "entry_id": entry_ids[(rid, horse_ids[x.horse_id])] if x.horse_id else None,
+                "source": x.source,
+                "metric": x.metric,
+                "value": x.value,
+                "published_before_race": x.published_before_race,
+                "known_at": x.known_at,
+                "known_at_imputed": x.known_at_imputed,
+                "source_url": x.source_url,
+                "notes": x.notes,
+            }
+            for x in r.ratings
+        )
     if results:
         _upsert(s, Result, results, ["entry_id"])
     if odds:
@@ -290,6 +306,8 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord]) -> None:
         _upsert(s, Sectional, sectionals, ["entry_id", "call_index"])
     if payouts:
         _upsert(s, Payout, payouts, ["race_id", "pool_type", "combination"])
+    if ratings:
+        _upsert(s, Rating, ratings, ["race_id", "entry_id", "source", "metric"])
 
 
 def _log_changes(s: Session, key: str, rows: list[dict]) -> None:
@@ -333,5 +351,5 @@ def _log_changes(s: Session, key: str, rows: list[dict]) -> None:
 def counts(s: Session) -> dict[str, int]:
     return {
         m.__tablename__: s.scalar(select(func.count()).select_from(m)) or 0
-        for m in (Track, Race, Entry, Horse, Person, Result, OddsSnapshot, PoolSnapshot)
+        for m in (Track, Race, Entry, Horse, Person, Result, OddsSnapshot, PoolSnapshot, Rating)
     }

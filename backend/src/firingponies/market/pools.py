@@ -27,6 +27,24 @@ class PoolRules:
         return max(self.round_down(value), self.minimum_return)
 
 
+def shared_return(
+    total: float, on_winners: float, winners: int, on_selection: float, rules: PoolRules, own_stake: float = 0.0
+) -> float:
+    """Return per 1 staked on a winning selection.
+
+    Covers win (one winner, or several in a dead heat), place (top two) and show (top three). The net pool
+    less the winners' own stakes is split equally between winners, then paid pro rata to their backers.
+    ``own_stake`` joins the pool on the selection, which is what your bet would really have done.
+    """
+    if on_selection + own_stake <= 0:
+        return 0.0
+    net = (total + own_stake) * (1 - rules.takeout)
+    profit = net - (on_winners + own_stake)
+    if profit <= 0:
+        return rules.minimum_return
+    return rules.finish(1 + profit / winners / (on_selection + own_stake))
+
+
 def share_pool_returns(
     amounts: Sequence[float],
     selection: int,
@@ -34,23 +52,11 @@ def share_pool_returns(
     rules: PoolRules,
     own_stake: float = 0.0,
 ) -> float:
-    """Return per 1 staked on ``selection`` when ``winners`` split the net pool's profit.
-
-    Covers win (one winner, or several in a dead heat), place (top two) and show (top three). Net pool
-    less the winners' own stakes is split equally between winners, then paid pro rata to their backers.
-    ``own_stake`` joins the pool on ``selection``, which is what your bet would really have done.
-    """
+    """Return per 1 staked on ``selection``, given every runner's pool and which runners are paid."""
     if selection not in winners:
         return 0.0
     a = [float(x) for x in amounts]
-    a[selection] += own_stake
-    if a[selection] <= 0:
-        return 0.0
-    net = sum(a) * (1 - rules.takeout)
-    profit = net - sum(a[w] for w in winners)
-    if profit <= 0:
-        return rules.minimum_return
-    return rules.finish(1 + profit / len(winners) / a[selection])
+    return shared_return(sum(a), sum(a[w] for w in winners), len(winners), a[selection], rules, own_stake)
 
 
 def win_odds_from_pool(amounts: Sequence[float], selection: int, rules: PoolRules, own_stake: float = 0.0) -> float:

@@ -182,9 +182,7 @@ class Entry(Base):
     weight_lbs: Mapped[float | None] = mapped_column(Float)
     medication: Mapped[str | None] = mapped_column(String(20))
     equipment: Mapped[str | None] = mapped_column(String(80))
-    status: Mapped[EntryStatus] = mapped_column(
-        _enum(EntryStatus, "entry_status"), default=EntryStatus.ENTERED
-    )
+    status: Mapped[EntryStatus] = mapped_column(_enum(EntryStatus, "entry_status"), default=EntryStatus.ENTERED)
     scratched_at: Mapped[datetime | None] = mapped_column(TS)
     known_at: Mapped[datetime] = mapped_column(TS)
     known_at_imputed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -232,6 +230,32 @@ class Sectional(Base):
     distance_yards: Mapped[float | None] = mapped_column(Float)
     elapsed_s: Mapped[float | None] = mapped_column(Float)
     position: Mapped[int | None] = mapped_column(Integer)
+
+
+class Rating(Base):
+    """Third-party ratings, for display only. Nothing in features/ or ml/ may read this table.
+
+    The ones held were picked after the races, mostly for horses that won, so even a rating published
+    beforehand says who won just by being there. ``entry_id`` is null for a rating of the race itself.
+    """
+
+    __tablename__ = "ratings"
+    __table_args__ = (
+        UniqueConstraint(
+            "race_id", "entry_id", "source", "metric", name="uq_ratings_item", postgresql_nulls_not_distinct=True
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    race_id: Mapped[int] = mapped_column(ForeignKey("races.id", ondelete="CASCADE"), index=True)
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(80))
+    metric: Mapped[str] = mapped_column(String(60))
+    value: Mapped[float] = mapped_column(Float)
+    published_before_race: Mapped[bool] = mapped_column(Boolean)
+    known_at: Mapped[datetime] = mapped_column(TS)
+    known_at_imputed: Mapped[bool] = mapped_column(Boolean, default=False)
+    source_url: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
 
 
 class Workout(Base):

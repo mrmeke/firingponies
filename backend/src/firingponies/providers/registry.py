@@ -11,9 +11,10 @@ from .csv_bundle import CsvBundleProvider
 from .nws import NwsProvider
 from .ohenery import OheneryProvider
 from .rss import RssProvider
+from .triple_crown import TripleCrownProvider
 
 ADAPTERS: dict[str, type[Provider]] = {
-    p.key: p for p in (OheneryProvider, CsvBundleProvider, NwsProvider, RssProvider)
+    p.key: p for p in (OheneryProvider, TripleCrownProvider, CsvBundleProvider, NwsProvider, RssProvider)
 }
 
 

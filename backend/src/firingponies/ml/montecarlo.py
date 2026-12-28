@@ -55,6 +55,25 @@ def summarise(p: np.ndarray, gammas=(1.0, 1.0, 1.0), n: int = 20_000, seed: int 
     }
 
 
+def exact_place_show(p: np.ndarray, gammas=(1.0, 1.0, 1.0)) -> tuple[np.ndarray, np.ndarray]:
+    """Chances of finishing in the first two and first three under the same model, without simulation."""
+    p = np.asarray(p, float)
+    n = len(p)
+    if n <= 2:
+        return np.ones(n), np.ones(n)
+    logp = np.log(np.clip(p, 1e-12, 1))
+    w2, w3 = np.exp(gammas[1] * (logp - logp.max())), np.exp(gammas[2] * (logp - logp.max()))
+    off = 1 - np.eye(n)
+    pair = p[:, None] * (w2[None, :] * off) / (w2.sum() - w2)[:, None]  # [first, second]
+    place = p + pair.sum(axis=0)
+    left = w3.sum() - w3[:, None] - w3[None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rate = np.where(off > 0, pair / left, 0.0)
+    # Third place: every ordered pair in front that does not include the runner.
+    third = w3 * (rate.sum() - rate.sum(axis=0) - rate.sum(axis=1))
+    return place, np.minimum(place + third, 1.0)
+
+
 def fit_gammas(p: np.ndarray, race: np.ndarray, finish: np.ndarray, prior_races: float = 200.0) -> tuple:
     """Estimate the discounts for second and third by maximum likelihood, shrunk lightly towards 1."""
     finish = np.asarray(finish, float)

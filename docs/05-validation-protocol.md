@@ -81,4 +81,18 @@ $300 pool is not a test of anything.
 
 ## Changes since first commit
 
-None.
+All four were made **after** seeing the first real-data results. None changes a model, a feature or a
+betting rule.
+
+1. **Rescaled benchmarks added.** The morning line is under-confident (calibration slope 1.19 for
+   thoroughbreds, 1.61 for harness), so beating it might only mean rescaling it. `morning_line_rescaled`
+   and `final_market_rescaled` get one exponent, fitted on earlier days. Claims of improvement are now
+   judged against these harder benchmarks. Segment tables use the rescaled morning line too.
+2. **Flat-stake strategies no longer stop when the $5,000 bankroll runs out.** Backing every runner had
+   stopped after 1,574 bets, which measured when the money ran out rather than the return. The date the
+   bankroll would have gone is reported instead.
+3. **Place and show are now checked by calibration band.** Comparing averages was meaningless, because
+   they match by construction.
+4. **A correction to the expectation above.** `lookahead_edge` was expected to flatter the backtest. It did
+   not: it lost more than any honest strategy. Where the model and the final market disagree, the market
+   is right.

@@ -3,19 +3,21 @@
 A strategy sees only the price available at decision time. The bet is settled later at the official
 payout if there is one, or else from the final pool with the bet itself added to that pool.
 Stakes leave the bankroll when the bet is placed and winnings return when the result is known, so
-overlapping races compete for the same money.
+overlapping races compete for the same money. Flat-stake strategies are measured over every selection
+even if a real bankroll would have run out, because stopping early would bias the return; the date the
+money would have gone is reported instead. Kelly stakes are always limited by the bankroll.
 """
 
 from __future__ import annotations
 
 import heapq
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
 
-from ..market.pools import PoolRules, share_pool_returns, winning_selections
+from ..market.pools import PoolRules, shared_return
 from ..ml.evaluate import ratio_bootstrap
 
 
@@ -37,6 +39,7 @@ class SimConfig:
     rules: PoolRules = field(default_factory=PoolRules)
     min_prior_track_pool: float = 5_000.0
     model: str = "prerace:ensemble"
+    stop_when_broke: bool = False  # apply the bankroll limit to flat stakes too
 
 
 def _best_in_race(d: pd.DataFrame, col: str, highest: bool) -> pd.Series:
@@ -86,18 +89,22 @@ def attach_prices(pred: pd.DataFrame, history: pd.DataFrame, cfg: SimConfig) -> 
     d = pred.copy()
     d["p"] = d[cfg.model]
     d["decision_odds"] = d["live_odds"].fillna(d["ml_odds"])
-    d["final_odds"] = np.nan
-    for _, g in d[~d["late_scratch"]].groupby("race_id", sort=False):
-        pool = g["win_pool"].to_numpy(float)
-        if np.isfinite(pool).all() and pool.sum() > 0:
-            net = pool.sum() * (1 - cfg.rules.takeout)
-            odds = [cfg.rules.finish(net / x) if x > 0 else np.nan for x in pool]
-            d.loc[g.index, "final_odds"] = odds
+    # Race-level settlement facts, computed over runners that actually ran.
+    pool = d["win_pool"].where(~d["late_scratch"], 0.0)
+    hit = d["finish_position"].eq(1) & ~d["late_scratch"]
+    by = d["race_id"]
+    d["race_pool"] = pool.groupby(by).transform(lambda x: x.sum(skipna=False))
+    d["is_winner"] = hit
+    d["winners"] = hit.groupby(by).transform("sum")
+    d["winner_pool"] = pool.where(hit, 0.0).groupby(by).transform("sum")
+    unit = cfg.rules.breakage_unit
+    odds = d["race_pool"] * (1 - cfg.rules.takeout) / pool.where(pool > 0)
+    if unit > 0:
+        odds = np.floor(odds / unit + 1e-9) * unit
+    d["final_odds"] = odds.clip(lower=cfg.rules.minimum_return).fillna(d["final_price"])
 
     # Usual pool size at the track, measured on earlier days only.
-    totals = (
-        history.groupby(["track_id", "race_date", "race_id"])["win_pool"].sum(min_count=1).reset_index().dropna()
-    )
+    totals = history.groupby(["track_id", "race_date", "race_id"])["win_pool"].sum(min_count=1).reset_index().dropna()
     by_track = {t: g for t, g in totals.groupby("track_id")}
 
     def usual(track, day) -> float:
@@ -117,7 +124,6 @@ def simulate(d: pd.DataFrame, strategy: Strategy, cfg: SimConfig) -> pd.DataFram
     e = d[d["eligible"]]
     picked = strategy.select(e).fillna(False).astype(bool)
     picks = e[picked].sort_values(["decision_time", "race_id", "post_position"], kind="stable")
-    fields = {r: g for r, g in d[d["race_id"].isin(picks["race_id"])].groupby("race_id", sort=False)}
     bankroll, pending, bets = cfg.bankroll, [], []
     for seq, row in enumerate(picks.itertuples()):
         while pending and pending[0][0] <= row.decision_time:
@@ -129,9 +135,10 @@ def simulate(d: pd.DataFrame, strategy: Strategy, cfg: SimConfig) -> pd.DataFram
             full = (row.p * price - 1) / (price - 1) if price > 1 else 0.0
             stake = bankroll * min(strategy.max_fraction, max(0.0, full) * strategy.kelly_fraction)
         stake = float(np.floor(stake))  # whole dollars
-        if stake < 1 or stake > bankroll:
+        limited = cfg.stop_when_broke or strategy.kelly_fraction is not None
+        if stake < 1 or (limited and stake > bankroll):
             continue
-        unit, source = _settle(fields[row.race_id], row.Index, stake, cfg.rules)
+        unit, source = _settle(row, stake, cfg.rules)
         if unit is None:
             continue
         returned = stake * unit
@@ -150,22 +157,17 @@ def simulate(d: pd.DataFrame, strategy: Strategy, cfg: SimConfig) -> pd.DataFram
     return pd.DataFrame(bets)
 
 
-def _settle(field: pd.DataFrame, index, stake: float, rules: PoolRules) -> tuple[float | None, str]:
-    row = field.loc[index]
-    if row["late_scratch"]:
+def _settle(row, stake: float, rules: PoolRules) -> tuple[float | None, str]:
+    """Return per 1 staked, and where the figure came from. None if a winner cannot be priced."""
+    if row.late_scratch:
         return 1.0, "refund"
-    f = field[~field["late_scratch"]]
-    finish = [None if pd.isna(x) else int(x) for x in f["finish_position"]]
-    winners = winning_selections(finish, 1)
-    pos = f.index.get_loc(index)
-    if pos not in winners:
+    if not row.is_winner:
         return 0.0, "derived"
-    if pd.notna(row["official_win_return"]):
-        return float(row["official_win_return"]), "official"
-    pool = f["win_pool"].to_numpy(float)
-    if not np.isfinite(pool).all():
-        return None, "unpriced"
-    return share_pool_returns(pool, pos, winners, rules, own_stake=stake), "derived"
+    if pd.notna(row.official_win_return):
+        return float(row.official_win_return), "official"
+    if not np.isfinite(row.race_pool) or row.race_pool <= 0:
+        return (float(row.final_price), "derived") if np.isfinite(row.final_price) else (None, "unpriced")
+    return shared_return(row.race_pool, row.winner_pool, row.winners, row.win_pool, rules, stake), "derived"
 
 
 def equity_curve(bets: pd.DataFrame, bankroll: float) -> pd.DataFrame:
@@ -189,6 +191,7 @@ def summarise_bets(bets: pd.DataFrame, bankroll: float) -> dict:
         run = 0 if w else run + 1
         longest = max(longest, run)
     live = b[b["payout_source"] != "refund"]
+    broke = np.flatnonzero(balance[1:] <= 0)
     out = {
         "bets": int(len(b)),
         "races": int(b["race_id"].nunique()),
@@ -198,13 +201,19 @@ def summarise_bets(bets: pd.DataFrame, bankroll: float) -> dict:
         "roi": float(pnl.sum() / b["stake"].sum()),
         "roi_low": lo,
         "roi_high": hi,
+        # How many bets like these it would take to pin the return down to within 5 points either way.
+        "bets_for_5_points": int((1.96 * float((b["returned"] / b["stake"]).std()) / 0.05) ** 2)
+        if len(b) > 1
+        else None,
         "win_rate": float(won.mean()),
         "expected_win_rate": float(b["p_model"].mean()),
         "max_drawdown": float((peak - balance).max()),
-        "max_drawdown_pct": float(((peak - balance) / peak).max()),
+        "max_drawdown_pct": float(min(1.0, ((peak - balance) / peak).max())),
         "longest_losing_run": int(longest),
         "median_decision_odds": float(live["decision_odds"].median()),
         "median_final_odds": float(live["final_odds"].median()),
+        "bankroll": bankroll,
+        "bankroll_gone_on": str(b["race_date"].iloc[broke[0]]) if len(broke) else None,
         "refunds": int((b["payout_source"] == "refund").sum()),
         "official_payouts": int((b["payout_source"] == "official").sum()),
         "equity": equity_curve(b, bankroll).to_dict("records"),
@@ -247,9 +256,7 @@ def run_all(pred: pd.DataFrame, history: pd.DataFrame, cfg: SimConfig = SimConfi
         ledgers[st.name] = bets
         results[st.name] = r
     for rate in (0.0, 0.15, 0.20, 0.22):
-        alt = SimConfig(
-            cfg.bankroll, PoolRules(rate, cfg.rules.breakage_unit, cfg.rules.minimum_return), cfg.min_prior_track_pool
-        )
+        alt = replace(cfg, rules=replace(cfg.rules, takeout=rate))
         da = attach_prices(pred, history, alt)
         for st in STRATEGIES:
             if st.achievable and st.kelly_fraction is None:
