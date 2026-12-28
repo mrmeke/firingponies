@@ -5,7 +5,7 @@
 | Issue | Effect | What fixes it |
 |---|---|---|
 | **No Korean API key** | Korean results come from a public copy that ends on 27 December 2026. No new Korean cards arrive, so nothing is being forecast live | A free key. [Steps](10-korea.md) |
-| **No US feed** | The 22 priority US tracks have between 0 and 178 complete races each, mostly stakes races. No upcoming US cards | An Equibase feed, or exports [in this format](08-csv-format.md) |
+| **No US feed** | The 22 priority US tracks have between 0 and 178 complete races each. Apart from some everyday racing in spring 2020, they are bigger races. No upcoming US cards | An Equibase feed, or exports [in this format](08-csv-format.md) |
 | **No quarter horse racing at all** | Remington, Will Rogers and Sunland are quarter horse tracks for part of the year. That racing is missing | The same Equibase feed |
 | **No written authorisation on file** | You stated that every provider agreed. Two of the largest sources are unofficial copies | Keep the agreements, above all for the French and world files |
 | **No news feed switched on** | The news page is empty | Choose feeds and put them in `FP_NEWS_FEEDS` |
