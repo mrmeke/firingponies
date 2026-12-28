@@ -180,6 +180,8 @@ def run_job(name: str) -> str:
         with session_scope() as s:
             row = s.get(JobRun, run_id)
             row.status, row.detail, row.finished_at = status, detail, real_now()
+            seconds = round((row.finished_at - row.started_at).total_seconds(), 1)
+        log.info("job finished", extra={"job": name, "status": status, "detail": detail, "seconds": seconds})
         return f"{status}: {detail}"
     finally:
         try:
@@ -191,8 +193,10 @@ def run_job(name: str) -> str:
 def start() -> None:
     from apscheduler.schedulers.blocking import BlockingScheduler
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    log.info("enabled providers: %s", get_settings().enabled or "none")
+    from ..logs import setup
+
+    setup()
+    log.info("worker started", extra={"sources": get_settings().enabled})
     scheduler = BlockingScheduler(timezone="UTC")
     # Heavy work waits, so that a fresh start first fetches today's cards and only then rates and forecasts them.
     wait = {"korea_history": 2, "ratings": 20, "forecast": 30}

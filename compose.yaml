@@ -1,0 +1,84 @@
+# Every port is bound to this computer only. Settings come from .env; see .env.example.
+name: firingponies
+
+x-backend: &backend
+  build: ./backend
+  image: firingponies-backend
+  environment: &settings
+    FP_DATABASE_URL: postgresql+psycopg://fp:${POSTGRES_PASSWORD:-fp}@postgres:5432/firingponies
+    FP_REDIS_URL: redis://redis:6379/0
+    FP_API_KEY: ${FP_API_KEY:-}
+    FP_REPLAY_AT: ${FP_REPLAY_AT:-}
+    FP_ENABLED_PROVIDERS: ${FP_ENABLED_PROVIDERS:-}
+    FP_ACKNOWLEDGED_PROVIDERS: ${FP_ACKNOWLEDGED_PROVIDERS:-}
+    FP_NEWS_FEEDS: ${FP_NEWS_FEEDS:-}
+    FP_HTTP_USER_AGENT: ${FP_HTTP_USER_AGENT:-firingponies-research/0.1}
+    KRA_API_KEY: ${KRA_API_KEY:-}
+  volumes:
+    - ./backend/data:/app/data
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fp}
+      POSTGRES_DB: firingponies
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    shm_size: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fp -d firingponies"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["sh", "-c", "alembic upgrade head && fp seed && fp sources"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *backend
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      retries: 12
+
+  worker:
+    <<: *backend
+    command: ["fp", "worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    build: ./frontend
+    image: firingponies-web
+    environment:
+      API_URL: http://api:8000
+      API_KEY: ${FP_API_KEY:-}
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  postgres:
