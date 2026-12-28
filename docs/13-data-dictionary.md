@@ -59,6 +59,7 @@ One day's racing at one track.
 | `currency` | text | yes | Currency of the amounts |
 | `claiming_price` | number | yes | Lowest price at which a runner could be claimed |
 | `restrictions` | text | yes | Who may run: age, sex, rating band and so on |
+| `pool_reach` | text | yes | Where bets on the race are taken: national, regional or local. Local pools can be tiny |
 | `source_url` | text | yes | Where the row can be checked |
 | `status` | choice | no | scheduled, official or cancelled |
 | `known_at` | time | no | When this fact became public. Nothing is used in a forecast before this time |
@@ -163,7 +164,7 @@ One day's racing at one track.
 
 ## pool_totals
 
-Money bet on a race by pool, when the source gives the total but not each runner's share.
+Money in a race's pools, when the source gives totals but not each runner's share.
 
 | Column | Type | Can be empty | Meaning |
 |---|---|---|---|

@@ -41,6 +41,7 @@ MEANING = {
     "currency": "Currency of the amounts",
     "claiming_price": "Lowest price at which a runner could be claimed",
     "restrictions": "Who may run: age, sex, rating band and so on",
+    "pool_reach": "Where bets on the race are taken: national, regional or local. Local pools can be tiny",
     "data_sources.restrictions": "Limits on access or use",
     "source_url": "Where the row can be checked",
     "status": "scheduled, official or cancelled",

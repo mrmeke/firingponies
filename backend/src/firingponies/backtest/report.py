@@ -187,7 +187,7 @@ def render(b: Backtest) -> str:
     for k, r in b.strategies.items():
         label = f"`{k}`" + ("" if r["achievable"] else " **(not achievable)**")
         if not r["bets"]:
-            out.append(f"| {label} | 0 | | | | | | | |")
+            out.append(f"| {label} | 0 | not run: no price from before the race | | | | | | |")
             continue
         out.append(
             f"| {label} | {r['bets']:,} | {r['roi']:+.1%} | {r['roi_low']:+.1%} to {r['roi_high']:+.1%} | "

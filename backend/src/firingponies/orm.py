@@ -203,6 +203,7 @@ class Race(Base):
     currency: Mapped[str | None] = mapped_column(String(3))
     claiming_price: Mapped[float | None] = mapped_column(Float)
     restrictions: Mapped[str | None] = mapped_column(String(200))  # age, sex, state-bred, rating band
+    pool_reach: Mapped[str | None] = mapped_column(String(12))  # national | regional | local, where bets are taken
     source_url: Mapped[str | None] = mapped_column(Text)
     status: Mapped[RaceStatus] = mapped_column(_enum(RaceStatus, "race_status"), default=RaceStatus.SCHEDULED)
     known_at: Mapped[datetime] = mapped_column(TS)
@@ -416,7 +417,10 @@ class PoolSnapshot(Base):
 
 
 class PoolTotal(Base):
-    """Money bet on a race by pool, when the source gives the total but not each runner's share."""
+    """Money in a race's pools, when the source gives totals but not each runner's share.
+
+    ``win`` and its siblings are money bet. ``win_paid`` is money paid to winning tickets, after takeout.
+    """
 
     __tablename__ = "pool_totals"
     __table_args__ = (UniqueConstraint("race_id", "pool_name", "captured_at", "provider"),)

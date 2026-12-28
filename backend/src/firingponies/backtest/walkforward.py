@@ -17,6 +17,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 
 from ..features.builder import LABELS, FeatureSet, build
+from ..features.frame import thin_market
 from ..market.odds import power
 from ..ml.ensemble import LogPool
 from ..ml.evaluate import calibration_error, calibration_table, cluster_bootstrap, score
@@ -117,15 +118,17 @@ def _implied(odds: np.ndarray, g: Groups, fallback: np.ndarray) -> np.ndarray:
 def benchmarks(df: pd.DataFrame, record: pd.Series) -> pd.DataFrame:
     """Forecasts that need no model: equal chances, each horse's own past record, and prices where they exist.
 
-    A race without a full set of prices falls back to equal chances, and a ``has_`` column says so.
+    A race without a full set of prices falls back to equal chances, and a ``has_`` column says so. Prices from
+    regional and local pools do not count as market prices either: see ``thin_market``.
     """
+    open_market = ~thin_market(df).to_numpy()
     g = Groups(df["race_id"].to_numpy())
     equal = 1 / g.spread(g.sizes)
     out = {"equal": equal, "record": record.to_numpy(float)}
     for name, column in (("morning_line", "ml_odds"), ("early_price", "live_odds")):
         priced = df[column].notna().groupby(df["race_id"]).transform("all").to_numpy()
         if priced.mean() >= ENOUGH_PRICES:
-            out[name], out[f"has_{name}"] = _implied(df[column].to_numpy(float), g, equal), priced
+            out[name], out[f"has_{name}"] = _implied(df[column].to_numpy(float), g, equal), priced & open_market
     pool = df["win_pool"].to_numpy(float)
     total = g.spread(g.sum(pool))
     has_pool = np.isfinite(total) & (total > 0)
@@ -135,7 +138,7 @@ def benchmarks(df: pd.DataFrame, record: pd.Series) -> pd.DataFrame:
     if (has_pool | np.isfinite(book)).mean() >= ENOUGH_PRICES:
         by_odds = np.where(np.isfinite(book), q / book, equal)
         out["final_market"] = np.where(has_pool, pool / np.where(has_pool, total, 1), by_odds)
-        out["has_final_market"] = has_pool | np.isfinite(book)
+        out["has_final_market"] = (has_pool | np.isfinite(book)) & open_market
     return pd.DataFrame(out, index=df.index)
 
 
@@ -237,7 +240,11 @@ def run(df: pd.DataFrame, protocol: Protocol | None = None) -> WalkForward:
         _straight(block, race[test], gammas)
         # Rescaled benchmarks. Beating a badly scaled forecast may only mean the scale was wrong.
         for name in priced:
-            fit = LogPool(prior_strength=20, prior=(1.0,)).fit(P.loc[past, [name]].to_numpy(), race[past], won[past], 1)
+            real = past[P.loc[past, f"has_{name}"].to_numpy(bool)] if f"has_{name}" in P else past
+            fit = LogPool(prior_strength=20, prior=(1.0,))
+            fit.fit(P.loc[real, [name]].to_numpy(), race[real], won[real], 1) if len(real) else fit.fit(
+                None, None, None, 1
+            )
             block[f"{name}_rescaled"] = fit.predict(P.loc[test, [name]].to_numpy(), race[test])
             weights[f"{name}_rescaled"] = {"exponent": round(float(fit.w[0]), 4)}
         if "final_market" in marks:
@@ -245,7 +252,7 @@ def run(df: pd.DataFrame, protocol: Protocol | None = None) -> WalkForward:
             two = ["prerace:ensemble", "final_market"]
             mix = LogPool(prior_strength=20, prior=(0.0, 1.0))
             hist = pd.concat(scored) if scored else block.iloc[:0]
-            hist = hist[hist.index.isin(past)]
+            hist = hist[hist.index.isin(past) & hist["has_final_market"]]
             if len(hist):
                 mix.fit(hist[two].to_numpy(), race[hist.index], won[hist.index], 2)
             else:
@@ -280,6 +287,16 @@ def _straight(block: pd.DataFrame, race: np.ndarray, gammas: tuple) -> None:
     )
 
 
+def _class_bands(level: pd.Series) -> pd.Series | None:
+    if level.notna().sum() == 0:
+        return None
+    if level.nunique() <= 6:
+        return level.map(lambda v: "not stated" if pd.isna(v) else f"level {v:g}")
+    cut = pd.cut(level, 4)
+    names = [f"level {max(i.left, level.min()):.1f} to {i.right:.1f}" for i in cut.cat.categories]
+    return cut.cat.rename_categories(names).astype(object).where(level.notna(), "not stated").astype(str)
+
+
 SEGMENTS = {
     "surface": lambda d: d["surface"].fillna("unknown"),
     "distance": lambda d: pd.cut(
@@ -288,7 +305,7 @@ SEGMENTS = {
     "field size": lambda d: pd.cut(
         d["field_size"], [0, 6, 8, 10, 99], labels=["up to 6", "7 to 8", "9 to 10", "11 or more"]
     ).astype(str),
-    "class": lambda d: pd.cut(d["class_level"], 4).astype(str) if d["class_level"].notna().any() else None,
+    "class": lambda d: _class_bands(d["class_level"]),
     "track": lambda d: d["track_name"].fillna(d["track_id"].astype(str)),
 }
 

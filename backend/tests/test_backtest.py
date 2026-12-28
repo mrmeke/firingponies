@@ -166,11 +166,46 @@ def test_late_scratch_is_refunded():
 def test_official_payout_beats_a_derived_one():
     d = frame()
     d.loc[d["won"] == 1, "official_win_return"] = 7.7
+    d["win_pool"] *= 1000  # far too big for our stake to move
     cfg = SimConfig(min_prior_track_pool=0)
     bets = simulate(attach_prices(d, d, cfg), EVERY, cfg)
     winners = bets[bets["returned"] > 0]
     assert (winners["payout_source"] == "official").all()
     assert (winners["returned"] / winners["stake"]).to_numpy() == pytest.approx(7.7)
+
+
+def test_our_own_stake_lowers_the_official_payout_of_a_small_pool():
+    d = frame(win_pool=np.nan)
+    d.loc[d["won"] == 1, "official_win_return"] = 5.0
+    cfg = SimConfig(min_prior_track_pool=0, rules=PoolRules(0.20, 0.10, 1.0))
+    paid = {}
+    for euros in (500.0, 500_000.0):
+        bets = simulate(attach_prices(d.assign(win_paid=euros), d.assign(win_paid=euros), cfg), EVERY, cfg)
+        w = bets[bets["returned"] > 0]
+        paid[euros] = (w["returned"] / w["stake"]).round(6).unique().tolist()
+    # 500 paid at 5.0 is 100 on the winner. Our 10 adds 8 to the payout and 10 to those sharing it: 508 / 110 = 4.62.
+    assert paid == {500.0: [4.6], 500_000.0: [5.0]}
+
+
+def test_races_with_tiny_pools_are_not_bet_on_even_at_a_track_that_also_has_big_ones():
+    d = frame(win_pool=np.nan)
+    local = d["race_id"].isin(sorted(d["race_id"].unique())[::2])
+    d["pool_reach"] = np.where(local, "local", "national")
+    d["win_paid"] = np.where(local, 500.0, 100_000.0)
+    last = d["race_date"] == d["race_date"].max()
+    e = attach_prices(d, d, SimConfig())["eligible"]
+    assert not e[last & local].any() and e[last & ~local].all()
+
+
+def test_prices_from_small_pools_do_not_count_as_a_market():
+    from firingponies.backtest.walkforward import benchmarks
+
+    d = frame()
+    d["pool_reach"] = np.where(d["race_id"] == d["race_id"].iloc[0], "local", "national")
+    b = benchmarks(d, 1 / d["field_size"])
+    thin = d["pool_reach"] == "local"
+    for flag in ("has_final_market", "has_morning_line"):
+        assert not b.loc[thin, flag].any() and b.loc[~thin, flag].all()
 
 
 def test_money_adds_up_and_cannot_be_overspent():

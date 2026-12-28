@@ -155,6 +155,7 @@ class RaceRecord:
     currency: str | None = None
     claiming_price: float | None = None
     restrictions: str | None = None
+    pool_reach: str | None = None  # national | regional | local
     source_url: str | None = None
     pool_totals: list[PoolTotalRecord] = field(default_factory=list)
     known_at_imputed: bool = False

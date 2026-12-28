@@ -28,6 +28,7 @@ from .base import (
     LicenceStatus,
     OddsRecord,
     PayoutRecord,
+    PoolTotalRecord,
     RaceProvider,
     RaceRecord,
     RunnerRecord,
@@ -52,6 +53,7 @@ OUTCOMES = {
     "DEROBE": "ran_out",
     "RESTE_AU_POTEAU": "left_at_start",
 }
+REACH = {"NATIONAL": "national", "REGIONAL": "regional", "LOCAL": "local"}
 SEXES = {"MALES": "C", "HONGRES": "G", "FEMELLES": "F"}
 GOING = {
     "sec": "firm", "très léger": "firm", "léger": "good to firm", "bon léger": "good to firm", "bon": "good",
@@ -153,6 +155,16 @@ def _runner(p: dict, post: datetime, trot: bool, metres: int, known: datetime) -
     )  # fmt: skip
 
 
+def win_paid(payouts: list[dict]) -> float | None:
+    """Euros paid to winning win-pool tickets: tickets, counted in base stakes, times the return on a base stake."""
+    for pool in payouts:
+        if pool.get("typePari") == "SIMPLE_GAGNANT" and not pool.get("rembourse"):
+            each = [(r.get("nombreGagnants") or 0) * (r.get("dividendePourUneMiseDeBase") or 0) / 100
+                    for r in pool.get("rapports") or ()]  # fmt: skip
+            return round(sum(each), 2) or None
+    return None
+
+
 def build_race(day: date, meeting: dict, c: dict, runners: list[dict], payouts: list[dict]) -> RaceRecord | None:
     post, code = when(c.get("heureDepart")), c.get("specialite") or ""
     trot = code.startswith("TROT")
@@ -182,6 +194,7 @@ def build_race(day: date, meeting: dict, c: dict, runners: list[dict], payouts: 
                 combo = horses if ordered else "-".join(sorted(horses.split("-"), key=int))
                 paid.append(PayoutRecord(kind, combo, each / 100, settled))
     paid = list({(x.pool_type, x.combination): x for x in paid}.values())
+    won = win_paid(payouts) if done else None
     category = c.get("categorieParticularite") or ""
     label, level = CLASSES.get(category, (None, None))
     label = label or next((v for k, v in KINDS.items() if category.startswith(k)), None)
@@ -204,6 +217,8 @@ def build_race(day: date, meeting: dict, c: dict, runners: list[dict], payouts: 
         first_prize=c.get("montantOffert1er"),
         status=RaceStatus.CANCELLED if cancelled else RaceStatus.OFFICIAL if done else RaceStatus.SCHEDULED,
         result_known_at=settled if done else None, result_known_at_imputed=True, payouts=paid,
+        pool_reach=REACH.get(meeting.get("audience")),
+        pool_totals=[PoolTotalRecord("win_paid", won, True, settled, "EUR")] if won else [],
     )  # fmt: skip
 
 

@@ -245,6 +245,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
             "currency": r.currency,
             "claiming_price": r.claiming_price,
             "restrictions": r.restrictions,
+            "pool_reach": r.pool_reach,
             "source_url": r.source_url,
             "status": r.status,
             "known_at": r.known_at,

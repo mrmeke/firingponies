@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from firingponies.api.main import app
 from firingponies.db import get_session
 from firingponies.notice import NOTICE
-from firingponies.orm import ModelRun, Prediction
+from firingponies.orm import ModelRun, OwnRating, Prediction
 from firingponies.providers.base import RatingRecord
 
 FINISH = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -163,3 +163,60 @@ def test_no_route_deals_in_real_money():
 @pytest.mark.parametrize("path", ["/news", "/weather", "/models", "/backtests", "/quality", "/providers", "/jobs"])
 def test_pages_work_with_no_data(api, path):
     assert api.get(path).status_code == 200
+
+
+def test_filters_narrow_the_card_and_point_to_the_nearest_race_day(api, race):
+    day = POST.date().isoformat()
+    every = api.get("/races", params={"day": day}).json()
+    assert len(every) == 1
+    keep = {"surface": every[0]["surface"], "discipline": "thoroughbred", "min_yards": 1000, "max_yards": 1400}
+    assert len(api.get("/races", params={"day": day, **keep}).json()) == 1
+    for miss in ({"discipline": "harness"}, {"min_yards": 2000}, {"country": "XXX"}, {"race_class": "none such"}):
+        assert api.get("/races", params={"day": day, **miss}).json() == [], miss
+    before = (POST - timedelta(days=9)).date().isoformat()
+    assert api.get("/days", params={"day": before}).json()["next"] == day
+    assert "thoroughbred" in api.get("/filters").json()["disciplines"]
+
+
+def test_a_racecard_says_how_complete_it_is_and_never_shows_ratings_from_the_race_itself(api, race, s, configure):
+    rid, ids = race
+    for stage, at in (("prerace", DECISION), ("performance", POST + timedelta(minutes=30))):
+        s.add(
+            OwnRating(
+                entry_id=ids["Alpha"], stage=stage, metric="figure", value=90, sample_size=1, known_at=at, method="v1"
+            )
+        )
+    s.flush()
+    configure(replay_at=DECISION.isoformat())
+    alpha = next(e for e in api.get(f"/races/{rid}").json()["entries"] if e["horse"] == "Alpha")
+    assert alpha["own_ratings"]["figure"]["value"] == 90 and alpha["run_ratings"] == {}
+    assert 0 < alpha["completeness"] < 1
+    configure(replay_at=(POST + timedelta(hours=1)).isoformat())
+    alpha = next(e for e in api.get(f"/races/{rid}").json()["entries"] if e["horse"] == "Alpha")
+    assert alpha["run_ratings"]["figure"]["n"] == 1
+
+
+def test_people_coverage_and_sources(api, race):
+    assert api.get("/people", params={"role": "groom"}).status_code == 422
+    assert isinstance(api.get("/people", params={"role": "trainer", "days": 30}).json(), list)
+    rows = {r["key"]: r for r in api.get("/sources").json()}
+    assert rows["kra"]["status"] == "needs_key" and rows["kra"]["switched_on"] is False
+    assert {"summary", "fields"} == set(api.get("/coverage").json())
+
+
+def test_model_monitor_scores_only_public_results_and_compares_on_priced_races(api, race, s, configure):
+    run = s.query(ModelRun).filter_by(name="test").one().id
+    configure(replay_at=DECISION.isoformat())
+    assert api.get(f"/models/{run}/monitor").json() == []
+    configure(replay_at=(POST + timedelta(hours=1)).isoformat())
+    (d,) = api.get(f"/models/{run}/monitor").json()
+    # Every runner's line is the same here, which stands for "no price", so there is nothing to compare with.
+    assert (d["races"], d["priced_races"], d["early_price"]) == (1, 0, None)
+    assert d["model"] == pytest.approx(1.504, abs=0.001)  # -log(8/36)
+    for p, share in zip(
+        s.query(Prediction).filter_by(model_run_id=run).order_by(Prediction.entry_id), FINISH, strict=True
+    ):
+        p.components = {"early_price": (9 - share) / 36}
+    s.flush()
+    (d,) = api.get(f"/models/{run}/monitor").json()
+    assert d["priced_races"] == 1 and d["early_price"] == pytest.approx(d["model_priced"])

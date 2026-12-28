@@ -39,6 +39,15 @@ from ..orm import (
 )
 from ..providers.registry import describe_all
 
+# Countries with one time zone, for showing a race at its local time.
+ZONES = {
+    "KOR": "Asia/Seoul",
+    "FRA": "Europe/Paris",
+    "GBR": "Europe/London",
+    "JEY": "Europe/London",
+    "IRL": "Europe/Dublin",
+}
+
 FILTERS = {
     "country": "t.country = :country",
     "track_id": "r.track_id = :track_id",
@@ -156,6 +165,7 @@ def _race_head(r: Race, t: datetime) -> dict:
         "date": r.race_date.isoformat(),
         "race_number": r.race_number,
         "post_time": r.post_time.isoformat(),
+        "timezone": None if r.timezone_uncertain else r.track.timezone or ZONES.get(r.track.country),
         "timezone_uncertain": r.timezone_uncertain,
         "breed": r.breed,
         "discipline": r.discipline.value,
@@ -457,25 +467,30 @@ def odds_history(s: Session, race_id: int) -> list[dict]:
     ]
 
 
-def market_moves(s: Session, day: date, limit: int = 60) -> list[dict]:
-    """Largest gaps between the morning line and the closing (or latest) market, for finished races."""
+def market_moves(s: Session, day: date, limit: int = 60, **filters) -> list[dict]:
+    """Largest gaps between the first price known before the race and the closing (or latest) one."""
     out = []
-    for head in race_list(s, day):
+    for head in race_list(s, day, **filters):
         d = race_detail(s, head["id"])
+        line = any(e["p_morning_line"] is not None for e in d["entries"])
+        early = "p_morning_line" if line else "p_live"
         for e in d["entries"]:
-            later = e["p_final"] if e["p_final"] is not None else e["p_live"]
-            if later and e["p_morning_line"]:
+            later = e["p_final"] if e["p_final"] is not None else e["p_live"] if line else None
+            if later and e[early]:
                 out.append(
                     {
                         "race_id": d["id"],
                         "track": d["track"],
+                        "country": d["country"],
                         "race_number": d["race_number"],
                         "horse": e["horse"],
-                        "p_morning_line": e["p_morning_line"],
+                        "early_kind": "morning_line" if line else "indicative",
+                        "early_at": None if line else e["live_odds_at"],
+                        "p_early": e[early],
                         "p_market": later,
                         "market_is_final": e["p_final"] is not None,
                         "p_win": e["p_win"],
-                        "change": later - e["p_morning_line"],
+                        "change": later - e[early],
                         "win_pool": d["win_pool"],
                         "finish": e["finish"],
                         "has_result": e["has_result"],

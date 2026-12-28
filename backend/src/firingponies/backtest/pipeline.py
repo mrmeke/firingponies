@@ -10,7 +10,7 @@ import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..features.frame import fingerprint, load_frame
+from ..features.frame import fingerprint, load_frame, thin_market
 from ..market.pools import PoolRules
 from ..orm import Backtest, BacktestBet, ModelRun, PoolType, Prediction
 from . import simulator, walkforward
@@ -131,8 +131,23 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int
     days = df["race_date"].nunique()
     if days < 365:
         out.append(f"Only {days} race days of data. Too short to judge profitability or seasonal effects.")
-    if df["official_win_return"].isna().all():
+    if df["official_win_return"].isna().all() and df["win_pool"].notna().any():
         out.append("No official payouts in the data. Returns are derived from final pools and an assumed takeout rate.")
+    elif df["official_win_return"].isna().all():
+        out.append(
+            "Bets are settled at the published starting price. In Britain and Ireland bookmakers set it, and they may "
+            "limit or refuse bets."
+        )
+    if df[["win_pool", "win_paid", "win_turnover"]].isna().all(axis=None):
+        out.append(
+            "The source gives no pool sizes, so races with very small pools cannot be screened out and the effect of a "
+            "bet on its own price is not counted."
+        )
+    if (few := int(df.loc[thin_market(df), "race_id"].nunique())) > 0:
+        out.append(
+            f"{few:,} races were open to regional or local betting only. The models learn from them, but comparisons "
+            "with a price leave them out, and so does betting: their win pools are too small to bet into."
+        )
     if df["live_odds"].isna().all() and "morning_line" in w.columns:
         out.append("No live odds in the data. Bets are chosen on the morning line, which nobody pays out at.")
     elif df["live_odds"].isna().all():

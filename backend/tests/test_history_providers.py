@@ -52,6 +52,19 @@ def french(runners=None, **course):
     return pmu_history.build_race(date(2025, 5, 14), MEETING, COURSE | course, runners, PAYOUTS)
 
 
+def test_french_win_pool_is_worked_out_from_winning_tickets(monkeypatch):
+    pool = {"typePari": "SIMPLE_GAGNANT", "miseBase": 200, "rapports": [
+        {"combinaison": "1", "dividendePourUnEuro": 520, "dividendePourUneMiseDeBase": 1040, "nombreGagnants": 48.5},
+    ]}  # fmt: skip
+    paid = pmu_history.win_paid
+    assert paid([pool]) == 504.4  # 48.5 stakes of two euros, each returning 10.40
+    assert paid([pool | {"rembourse": True}]) is None and paid(PAYOUTS) is None
+    monkeypatch.setitem(MEETING, "audience", "LOCAL")
+    monkeypatch.setitem(globals(), "PAYOUTS", [pool])
+    r = french()
+    assert r.pool_reach == "local" and [(t.pool_name, t.amount) for t in r.pool_totals] == [("win_paid", 504.4)]
+
+
 def test_french_prices_keep_the_time_they_were_read():
     r = french()
     early, final = r.runners[0].odds

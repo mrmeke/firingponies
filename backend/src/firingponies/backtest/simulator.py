@@ -1,7 +1,8 @@
 """Paper-betting simulator.
 
 A strategy sees only the price available at decision time. The bet is settled later at the official
-payout if there is one, or else from the final pool with the bet itself added to that pool.
+payout if there is one, or else from the final pool. Where the size of the pool is known, the bet itself
+is added to it first, because a real bet would have lowered its own return.
 Stakes leave the bankroll when the bet is placed and winnings return when the result is known, so
 overlapping races compete for the same money. Flat-stake strategies are measured over every selection
 even if a real bankroll would have run out, because stopping early would bias the return; the date the
@@ -70,8 +71,8 @@ STRATEGIES = [
     Strategy("top_pick", "Ensemble's top choice", lambda d: _one_per_race(d, _best_in_race(d, "p", True))),
     Strategy(
         "bench_ml_favourite",
-        "Benchmark: morning-line favourite",
-        lambda d: _one_per_race(d, _best_in_race(d, "ml_odds", False)),
+        "Benchmark: favourite at the price before the race",
+        lambda d: _one_per_race(d, _best_in_race(d, "decision_odds", False)),
     ),
     Strategy(
         "bench_final_favourite",
@@ -110,21 +111,34 @@ def attach_prices(pred: pd.DataFrame, history: pd.DataFrame, cfg: SimConfig) -> 
         odds = np.floor(odds / unit + 1e-9) * unit
     d["final_odds"] = odds.clip(lower=cfg.rules.minimum_return).fillna(d["final_price"])
 
-    # Usual pool size at the track, measured on earlier days only.
-    totals = history.groupby(["track_id", "race_date", "race_id"])["win_pool"].sum(min_count=1).reset_index().dropna()
-    by_track = {t: g for t, g in totals.groupby("track_id")}
+    d["race_total"] = d["race_pool"].fillna(_turnover(d, cfg.rules.takeout))
+    # Usual pool size at the track for races of the same reach, measured on earlier days only.
+    where = ["track_id", "reach"]
+    past_races = history.assign(reach=history["pool_reach"].fillna(""))
+    by_race = past_races.groupby([*where, "race_date", "race_id"])
+    totals = by_race["win_pool"].sum(min_count=1).to_frame()
+    first = by_race[["win_paid", "win_turnover"]].first()
+    totals["win_pool"] = totals["win_pool"].fillna(_turnover(first, cfg.rules.takeout))
+    totals = totals.reset_index().dropna()
+    by_track = {t: g for t, g in totals.groupby(where)}
 
-    def usual(track, day) -> float:
-        g = by_track.get(track)
+    def usual(track, reach, day) -> float:
+        g = by_track.get((track, reach))
         past = g.loc[g["race_date"] < day, "win_pool"] if g is not None else pd.Series(dtype=float)
         return float(past.median()) if len(past) >= 5 else np.nan
 
-    keys = d[["track_id", "race_date"]].drop_duplicates()
-    keys["prior_pool"] = [usual(t, day) for t, day in keys.itertuples(index=False)]
-    d = d.merge(keys, on=["track_id", "race_date"], how="left").set_index(d.index)
-    # Where pool sizes are never published there is nothing to filter on.
-    d["eligible"] = d["prior_pool"].ge(cfg.min_prior_track_pool) if history["win_pool"].notna().any() else True
+    d["reach"] = d["pool_reach"].fillna("")
+    keys = d[[*where, "race_date"]].drop_duplicates()
+    keys["prior_pool"] = [usual(*k) for k in keys.itertuples(index=False)]
+    d = d.merge(keys, on=[*where, "race_date"], how="left").set_index(d.index)
+    # Where pool sizes are never published there is nothing to filter on. The report warns about it.
+    d["eligible"] = d["prior_pool"].ge(cfg.min_prior_track_pool) if len(totals) else True
     return d
+
+
+def _turnover(d: pd.DataFrame, takeout: float) -> pd.Series:
+    """Money bet on the race to win: as published, or worked back from what winning tickets were paid."""
+    return d["win_turnover"].fillna(d["win_paid"] / (1 - takeout))
 
 
 def simulate(d: pd.DataFrame, strategy: Strategy, cfg: SimConfig) -> pd.DataFrame:
@@ -174,7 +188,12 @@ def _settle(row, stake: float, rules: PoolRules) -> tuple[float | None, str]:
     if not row.is_winner:
         return 0.0, "derived"
     if pd.notna(row.official_win_return):
-        return float(row.official_win_return), "official"
+        unit = float(row.official_win_return)
+        if np.isfinite(row.race_total) and row.race_total > 0 and unit > 1:
+            paid = row.race_total * (1 - rules.takeout) / row.winners
+            ours = (paid + stake * (1 - rules.takeout) / row.winners) / (paid / unit + stake)
+            unit = min(unit, max(rules.round_down(ours + rules.breakage_unit / 2), 1.0))
+        return unit, "official"
     if not np.isfinite(row.race_pool) or row.race_pool <= 0:
         return (float(row.final_price), "derived") if np.isfinite(row.final_price) else (None, "unpriced")
     return shared_return(row.race_pool, row.winner_pool, row.winners, row.win_pool, rules, stake), "derived"

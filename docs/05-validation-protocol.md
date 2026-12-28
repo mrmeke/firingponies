@@ -65,7 +65,7 @@ Flat $10 unless stated. The bet joins the pool, so it lowers its own price. Take
 | `edge_flat` | Bet when ensemble probability x morning-line odds exceeds 1.20 | Yes |
 | `edge_kelly` | Same selections, quarter-Kelly, at most 2% of bankroll | Yes |
 | `top_pick` | Ensemble's top choice in every race | Yes |
-| `bench_ml_favourite` | Morning-line favourite in every race | Yes |
+| `bench_ml_favourite` | Favourite at the price before the race, in every race | Yes |
 | `bench_every_runner` | Every runner in every race | Yes |
 | `lookahead_edge` | Ensemble probability x **final** odds exceeds 1.20 | **No.** Shows how much cheating flatters a backtest |
 
@@ -125,7 +125,7 @@ ensemble of all eight. Settings are fixed in the code and are not searched.
 KRA publishes confirmed dividends, not prices from before the race. Value betting (`edge_flat`, `edge_kelly`)
 needs a price at decision time, so it is **not run**. Only `top_pick` and `bench_every_runner` are achievable.
 `lookahead_edge` and `bench_final_favourite` use final odds and are labelled not achievable. Bets settle at the
-official win dividend, assuming a stake too small to move the pool.
+official win dividend. The copy of the Korean data gives no pool sizes, so the stake is assumed too small to move the pool.
 
 ### France, Britain and Ireland
 
@@ -171,3 +171,20 @@ Made with the second protocol, before its first run:
 6. The 2019 results are rerun with the new ratings as inputs, so they replace the first reports.
 7. Comparisons with a price now use only races where every runner had that price. This makes the 2019 test against
    the morning line slightly harder for the model.
+
+Made on 28 December 2026 **after** the first French trotting run, before any other French, British or Irish run and
+before any final test:
+
+8. **Small pools.** The first French run showed the top pick at -0.7%, far better than takeout allows. The whole
+   excess came from regional and local meetings, where the win pool typically pays out about €500 in total, against
+   about €130,000 at national meetings. The rule above, no betting where the usual win pool is under 5,000, had not
+   been applied because pool sizes had not been loaded. They are now worked out from the published count of winning
+   tickets and the dividend. The usual pool is measured separately for national, regional and local races, and
+   prices from regional and local pools no longer count as market prices in any comparison.
+9. **Our own bet.** Where the pool size is known, an official dividend is now lowered by the effect of the $10 bet,
+   as the 2019 pools already were.
+10. **Early favourite.** `bench_ml_favourite` now backs the favourite at the last price before the decision, whether
+    that is a morning line or a pool price.
+
+A direct leak check was also run on the real data: every result from a cut-off day on was scrambled, and none of the
+earlier feature values changed (185,422 French and 35,815 Korean runners).

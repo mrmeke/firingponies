@@ -172,9 +172,11 @@ def people(
 
 
 @app.get("/market/moves")
-def market_moves(s: Db, day: date) -> list[dict]:
+def market_moves(s: Db, f: Filter, day: date) -> list[dict]:
     minute = now().replace(second=0, microsecond=0).isoformat()
-    return cache.cached(f"moves:{day}:{minute}", 60, lambda: queries.market_moves(s, day))
+    return cache.cached(
+        f"moves:{day}:{minute}:{sorted(f.items(), key=str)}", 60, lambda: queries.market_moves(s, day, **f)
+    )
 
 
 # --- context -------------------------------------------------------------------------------------
@@ -273,7 +275,7 @@ def backtests(s: Db) -> list[dict]:
             "warnings": b.warnings,
             "notice": NOTICE,
         }
-        for b in s.scalars(select(Backtest).order_by(Backtest.id.desc()).limit(20))
+        for b in s.scalars(select(Backtest).order_by(Backtest.id.desc()).limit(40))
     ]
 
 
