@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import date
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..features.frame import fingerprint, load_frame
@@ -14,6 +16,11 @@ from ..orm import Backtest, BacktestBet, ModelRun, PoolType, Prediction
 from . import simulator, walkforward
 
 MIN_RACES = 30
+
+# First day of each source's locked final test. Fixed on 28 December 2026, before any model was run on the source.
+FINAL_FROM = {"kra": date(2026, 7, 1)}
+# Share of the win pool kept back. Used only where a race has no official payout.
+TAKEOUT = {"kra": 0.20}
 
 
 def _clean(x):
@@ -30,20 +37,47 @@ def _clean(x):
 
 
 def validate(
-    s: Session, breed: str, provider: str | None = None, takeout: float = 0.17, protocol=walkforward.Protocol()
+    s: Session,
+    breed: str,
+    provider: str | None = None,
+    takeout: float | None = None,
+    protocol: walkforward.Protocol | None = None,
+    final: bool = False,
 ) -> tuple[ModelRun, Backtest]:
+    """``final=True`` scores the locked test period. Every use is counted and shown in the report."""
+    cut = FINAL_FROM.get(provider)
+    if final and cut is None:
+        raise ValueError(f"{provider or 'this selection'} has no locked final test: too little data to spare one")
+    takeout = TAKEOUT.get(provider, 0.17) if takeout is None else takeout
     everything = load_frame(s, provider)
     df = everything[everything["breed"] == breed].reset_index(drop=True)
     if df["race_id"].nunique() < MIN_RACES:
         raise ValueError(f"only {df['race_id'].nunique()} {breed} races are stored")
+    if protocol is None:
+        seen = df["race_date"] if final or cut is None else df.loc[df["race_date"] < cut, "race_date"]
+        protocol = walkforward.Protocol.for_length(
+            seen.nunique(), final_from=cut, stage="final" if final else "development"
+        )
     w = walkforward.run(df, protocol)
+    look = 1 + s.scalar(
+        select(func.count(Backtest.id)).where(
+            Backtest.config["stage"].astext == "final",
+            Backtest.config["breed"].astext == breed,
+            Backtest.config["provider"].astext == provider,
+        )
+    )
     cfg = simulator.SimConfig(rules=PoolRules(takeout=takeout))
     sim = simulator.run_all(w.predictions, df, cfg)
     mark = fingerprint(df)
     config = {
         "breed": breed,
         "provider": provider,
-        "protocol": asdict(protocol),
+        "protocol": {**asdict(protocol), "final_from": str(cut) if cut else None},
+        "stage": protocol.stage,
+        "final_look": look if final else None,
+        "early_prices": "morning_line" in w.columns,
+        "importance": w.importance,
+        "baseline": w.metrics["baseline"],
         "features": {k: w.features.columns(k) for k in walkforward.FEATURE_SETS},
         "dropped_features": w.features.dropped,
         "coverage": w.features.coverage,
@@ -63,12 +97,12 @@ def validate(
     _save_predictions(s, run.id, w.predictions)
 
     bt = Backtest(
-        name=f"{breed} walk-forward, {w.metrics['from']} to {w.metrics['to']}",
+        name=f"{breed} {'final test' if final else 'walk-forward'}, {w.metrics['from']} to {w.metrics['to']}",
         dataset_fingerprint=mark,
         config=_clean({**config, "model_run_id": run.id, "takeout": takeout, "eligible_races": sim["eligible_races"]}),
         model_metrics=_clean(w.metrics),
         strategies=_clean(sim["strategies"]),
-        warnings=_warnings(df, w, sim),
+        warnings=_warnings(df, w, sim, look if final else 0),
     )
     s.add(bt)
     s.flush()
@@ -76,15 +110,22 @@ def validate(
     return run, bt
 
 
-def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict) -> list[str]:
+def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int) -> list[str]:
     out = []
+    if look > 1:
+        out.append(f"This is look number {look} at the final test period. Only the first is a clean test.")
     days = df["race_date"].nunique()
     if days < 365:
         out.append(f"Only {days} race days of data. Too short to judge profitability or seasonal effects.")
     if df["official_win_return"].isna().all():
         out.append("No official payouts in the data. Returns are derived from final pools and an assumed takeout rate.")
-    if df["live_odds"].isna().all():
+    if df["live_odds"].isna().all() and "morning_line" in w.columns:
         out.append("No live odds in the data. Bets are chosen on the morning line, which nobody pays out at.")
+    elif df["live_odds"].isna().all():
+        out.append(
+            "No odds from before the races, only final dividends. Value betting cannot be tested, and no strategy that "
+            "depends on a price is shown as achievable."
+        )
     if df["jockey_id"].isna().all():
         out.append("No jockeys, trainers or race times. The fundamental model is missing its most useful inputs.")
     if not df["scratched_at"].notna().any():
@@ -99,7 +140,7 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict) -> list[s
 
 def _save_predictions(s: Session, run_id: int, d: pd.DataFrame) -> None:
     parts = [f"prerace:{m}" for m in walkforward.MODEL_NAMES]
-    extra = ["fundamental:ensemble", "morning_line"]
+    extra = [c for c in ("fundamental:ensemble", "morning_line", "record_rescaled") if c in d]
     rows = [
         {
             "model_run_id": run_id,

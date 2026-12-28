@@ -90,5 +90,5 @@ def score(p: np.ndarray, race: np.ndarray, won: np.ndarray, cluster: np.ndarray,
     if baseline is not None:
         d = loss - baseline
         lo, hi = cluster_bootstrap(d, cluster)
-        out["vs_morning_line"] = {"diff": float(d.mean()), "low": lo, "high": hi}
+        out["vs_baseline"] = {"diff": float(d.mean()), "low": lo, "high": hi}
     return out, loss

@@ -205,13 +205,27 @@ def ingest(provider: str) -> None:
 
 
 @app.command()
-def validate(breed: str = "thoroughbred", provider: str | None = None, takeout: float = 0.17) -> None:
+def validate(breed: str = "thoroughbred", provider: str | None = None, takeout: float | None = None) -> None:
     """Run the walk-forward protocol and save the model run, predictions and backtest."""
+    _validate(breed, provider, takeout, final=False)
+
+
+@app.command("final-test")
+def final_test(
+    breed: str, provider: str, sure: Annotated[bool, typer.Option("--yes", help="Use up a look at the final test")]
+) -> None:
+    """Score the locked final test period. Do this once, after every choice is made: each look is counted."""
+    if not sure:
+        raise typer.BadParameter("pass --yes to confirm")
+    _validate(breed, provider, None, final=True)
+
+
+def _validate(breed: str, provider: str | None, takeout: float | None, final: bool) -> None:
     from .backtest.pipeline import validate as run
     from .db import session_scope
 
     with session_scope() as s:
-        model, bt = run(s, breed, provider, takeout)
+        model, bt = run(s, breed, provider, takeout, final=final)
         lines = [f"Model run {model.id}, backtest {bt.id}: {bt.name}", *(f"  warning: {w}" for w in bt.warnings)]
     typer.echo("\n".join([*lines, NOTICE]))
 

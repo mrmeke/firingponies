@@ -73,6 +73,13 @@ STRATEGIES = [
         "Benchmark: morning-line favourite",
         lambda d: _one_per_race(d, _best_in_race(d, "ml_odds", False)),
     ),
+    Strategy(
+        "bench_final_favourite",
+        "Not achievable: the favourite at FINAL odds",
+        lambda d: _one_per_race(d, _best_in_race(d, "final_odds", False)),
+        price="final_odds",
+        achievable=False,
+    ),
     Strategy("bench_every_runner", "Benchmark: every runner", lambda d: pd.Series(True, index=d.index)),
     Strategy(
         "lookahead_edge",
@@ -115,7 +122,8 @@ def attach_prices(pred: pd.DataFrame, history: pd.DataFrame, cfg: SimConfig) -> 
     keys = d[["track_id", "race_date"]].drop_duplicates()
     keys["prior_pool"] = [usual(t, day) for t, day in keys.itertuples(index=False)]
     d = d.merge(keys, on=["track_id", "race_date"], how="left").set_index(d.index)
-    d["eligible"] = d["prior_pool"] >= cfg.min_prior_track_pool
+    # Where pool sizes are never published there is nothing to filter on.
+    d["eligible"] = d["prior_pool"].ge(cfg.min_prior_track_pool) if history["win_pool"].notna().any() else True
     return d
 
 
@@ -147,11 +155,13 @@ def simulate(d: pd.DataFrame, strategy: Strategy, cfg: SimConfig) -> pd.DataFram
         heapq.heappush(pending, (known, seq, returned))
         bets.append(
             {
-                "entry_id": row.entry_id, "race_id": row.race_id, "track_id": row.track_id, "race_date": row.race_date,
+                "entry_id": row.entry_id, "race_id": row.race_id, "track_id": row.track_id,
+                "track_name": row.track_name, "race_date": row.race_date,
                 "placed_at": row.decision_time, "settled_at": known, "surface": row.surface,
                 "distance_yards": row.distance_yards, "field_size": row.field_size, "class_level": row.class_level,
                 "p_model": row.p, "decision_odds": row.decision_odds, "final_odds": row.final_odds,
                 "stake": stake, "returned": returned, "payout_source": source,
+                "official": row.official_win_return if row.is_winner else None,
             }
         )  # fmt: skip
     return pd.DataFrame(bets)
@@ -259,7 +269,10 @@ def run_all(pred: pd.DataFrame, history: pd.DataFrame, cfg: SimConfig = SimConfi
         alt = replace(cfg, rules=replace(cfg.rules, takeout=rate))
         da = attach_prices(pred, history, alt)
         for st in STRATEGIES:
-            if st.achievable and st.kelly_fraction is None:
+            # Official payouts already contain the real takeout, so there is nothing to vary.
+            paid = ledgers[st.name]
+            derived = len(paid) and (paid["payout_source"] == "derived").any() and paid["official"].isna().all()
+            if st.achievable and st.kelly_fraction is None and derived:
                 bets = simulate(da, st, alt)
                 results[st.name].setdefault("roi_by_takeout", {})[f"{rate:.2f}"] = (
                     float(bets["returned"].sum() / bets["stake"].sum() - 1) if len(bets) else None

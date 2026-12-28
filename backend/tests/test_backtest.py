@@ -27,14 +27,14 @@ def signal():
 
 def test_ensemble_beats_a_noisy_line_when_there_is_something_to_learn(signal):
     m = signal.metrics["models"]
-    assert m["prerace:ensemble"]["vs_morning_line"]["high"] < 0
+    assert m["prerace:ensemble"]["vs_baseline"]["high"] < 0
     assert 0.8 < m["prerace:ensemble"]["calibration_slope"] < 1.25
 
 
 def test_probabilities_and_intervals_are_coherent(signal):
     d = signal.predictions
     g = Groups(d["race_id"].to_numpy())
-    for c in wf.model_columns():
+    for c in signal.columns:
         assert g.sum(d[c].to_numpy()) == pytest.approx(np.ones(g.count))
     assert (d["p_low"] <= d["p_high"]).all()
     assert (d["prerace:ensemble"] <= d["p_place"]).all() and (d["p_place"] <= d["p_show"]).all()
@@ -46,6 +46,52 @@ def test_no_model_finds_an_edge_in_a_pure_lottery():
     equal = r.metrics["models"]["equal"]["log_loss"]
     for name in ("fundamental:ensemble", "prerace:ensemble", "prerace:gbm", "prerace:forest", "prerace:bayes"):
         assert r.metrics["models"][name]["log_loss"] > equal - 0.01
+
+
+def test_every_model_is_compared_with_plain_logistic_regression(signal):
+    assert set(signal.metrics["vs_logistic"]) == set(wf.MODEL_NAMES) - {"logistic"}
+    assert signal.metrics["baseline"] == "morning_line_rescaled"
+    assert 0 < signal.metrics["rank_correlation"] < 1
+
+
+@pytest.fixture(scope="module")
+def unpriced():
+    d = make(days=30, races_per_day=36, horses=300, seed=6)
+    d["ml_odds"] = np.nan
+    d["final_price"], d["win_pool"] = 0.8 / (d["win_pool"] / 50_000), np.nan
+    return d
+
+
+def test_races_without_an_early_price_are_judged_against_past_form(unpriced):
+    r = wf.run(unpriced, wf.Protocol(min_train_days=10, refit_every=5, min_stack_blocks=1))
+    assert r.metrics["baseline"] == "record_rescaled" and "morning_line" not in r.columns
+    assert (r.predictions["prerace:ensemble"] == r.predictions["fundamental:ensemble"]).all()
+    out = run_all(r.predictions, unpriced)["strategies"]
+    assert out["edge_flat"]["bets"] == 0 and out["top_pick"]["bets"] > 0  # no early price, so no value bets
+    assert "roi_by_takeout" not in out["edge_flat"]
+
+
+def test_blocks_cover_every_later_day_once_and_the_final_test_starts_its_own():
+    days = np.array([pd.Timestamp("2026-01-01").date() + pd.Timedelta(days=i) for i in range(50)])
+    dev = wf.blocks(days, wf.Protocol(min_train_days=10, refit_every=15))
+    assert dev == [(10, 25), (25, 40), (40, 50)]
+    fin = wf.blocks(days, wf.Protocol(min_train_days=10, refit_every=15, final_from=days[33], stage="final"))
+    assert fin == [(10, 25), (25, 33), (33, 48), (48, 50)]
+
+
+def test_the_final_period_is_invisible_until_the_final_test(unpriced):
+    days = np.unique(unpriced["race_date"])
+    cut = days[24]
+    p = {"min_train_days": 10, "refit_every": 5, "min_stack_blocks": 1, "final_from": cut}
+    dev = wf.run(unpriced, wf.Protocol(**p))
+    assert dev.predictions["race_date"].max() < cut
+    changed = unpriced.copy()
+    later = changed["race_date"] >= cut
+    changed.loc[later, "finish_position"] = changed.loc[later, "finish_position"].to_numpy()[::-1]
+    again = wf.run(changed, wf.Protocol(**p))
+    assert again.metrics == dev.metrics
+    fin = wf.run(unpriced, wf.Protocol(**p, stage="final"))
+    assert fin.predictions["race_date"].min() == cut
 
 
 def frame(**changes):

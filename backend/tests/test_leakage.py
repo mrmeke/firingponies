@@ -6,9 +6,9 @@ import pytest
 from synthetic import make
 
 from firingponies.backtest.walkforward import training_rows
-from firingponies.features.asof import as_of_totals
 from firingponies.features.builder import FORBIDDEN, assert_no_leakage, build
 from firingponies.features.frame import prepare
+from firingponies.ratings.asof import as_of_totals
 
 
 def test_history_excludes_events_known_at_or_after_the_query_time():
@@ -33,7 +33,7 @@ def test_features_do_not_change_when_the_future_is_removed(frame):
     a = build(frame).X.loc[past.index]
     b = build(past).X
     cols = [c for c in a.columns if c in b.columns]
-    assert {"h_impact", "jockey_impact", "fig_last", "fig_avg"} <= set(cols)
+    assert {"form", "jockey", "speed_last", "speed_average", "strength", "weight_effect"} <= set(cols)
     pd.testing.assert_frame_equal(a[cols], b[cols])
 
 

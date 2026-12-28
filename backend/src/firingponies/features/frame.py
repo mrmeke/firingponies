@@ -10,12 +10,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..ratings.pace import summarise_calls
 
 _SQL = """
 SELECT e.id AS entry_id, r.id AS race_id, e.horse_id, e.jockey_id, e.trainer_id, h.sire, h.name AS horse_name,
-       r.track_id, r.race_date, r.post_time, r.breed, r.discipline, r.surface, r.distance_yards, r.going,
-       r.class_level, r.purse,
+       r.track_id, t.name AS track_name, r.race_date, r.post_time, r.breed, r.discipline, r.surface,
+       r.distance_yards, r.going, r.race_class, r.class_level, coalesce(r.first_prize, r.purse) AS purse, r.provider,
        r.status AS race_status, e.post_position, e.program_number, e.age, e.sex, e.weight_lbs, e.medication,
+       e.official_rating, e.body_weight_kg, e.body_weight_change_kg,
        e.scratched_at, e.known_at, x.finish_position, x.finish_time_s, x.dead_heat, x.known_at AS result_known_at,
        (x.entry_id IS NOT NULL) AS has_result,
        ml.decimal_odds AS ml_odds, lv.decimal_odds AS live_odds, fo.decimal_odds AS final_price,
@@ -24,6 +26,7 @@ SELECT e.id AS entry_id, r.id AS race_id, e.horse_id, e.jockey_id, e.trainer_id,
 FROM races r
 JOIN entries e ON e.race_id = r.id
 JOIN horses h ON h.id = e.horse_id
+JOIN tracks t ON t.id = r.track_id
 LEFT JOIN results x ON x.entry_id = e.id
 LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line'
     AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) ml ON true
@@ -41,21 +44,37 @@ ORDER BY r.post_time, r.id, e.post_position NULLS LAST, e.id
 """
 
 
+_CALLS = """
+SELECT s.entry_id, s.distance_yards, s.elapsed_s, s.position
+FROM sectionals s JOIN entries e ON e.id = s.entry_id JOIN races r ON r.id = e.race_id
+WHERE r.status <> 'cancelled' AND r.coverage = 'complete'
+  AND (CAST(:provider AS text) IS NULL OR r.provider = :provider)
+"""
+
+
 def load_frame(s: Session, provider: str | None = None) -> pd.DataFrame:
     lead = get_settings().decision_minutes_before_post
     df = pd.read_sql(text(_SQL), s.connection(), params={"lead": lead, "provider": provider})
+    calls = pd.read_sql(text(_CALLS), s.connection(), params={"provider": provider})
+    if len(calls):
+        runners = df.set_index("entry_id")[["distance_yards", "finish_time_s"]].astype(float)
+        df = df.join(summarise_calls(calls, runners), on="entry_id")
     return prepare(df, lead)
 
 
 # A column that is entirely NULL arrives as objects, so numeric columns are coerced explicitly.
 _NUMERIC = (
     "jockey_id trainer_id distance_yards class_level purse post_position age weight_lbs finish_position "
+    "official_rating body_weight_kg body_weight_change_kg v_early v_middle v_late early_pos "
     "finish_time_s ml_odds live_odds final_price win_pool place_pool show_pool official_win_return"
 ).split()
 
 
 def prepare(df: pd.DataFrame, lead_minutes: int) -> pd.DataFrame:
     df = df.copy()
+    for c in (*_NUMERIC, "race_class", "track_name"):
+        if c not in df:
+            df[c] = None
     df[_NUMERIC] = df[_NUMERIC].apply(pd.to_numeric).astype("float64")
     df["has_result"] = df["has_result"].fillna(False).astype(bool)
     for c in ("post_time", "result_known_at", "scratched_at", "known_at"):

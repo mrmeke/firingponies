@@ -2,31 +2,46 @@
 
 from __future__ import annotations
 
+from ..features.builder import LABELS
 from ..notice import NOTICE
 from ..orm import Backtest
 
 NAMES = {
     "equal": "Equal chance",
+    "record": "Past win record",
+    "record_rescaled": "Past win record, rescaled",
     "morning_line": "Morning line",
     "morning_line_rescaled": "Morning line, rescaled",
     "final_market": "Final market *(not knowable in time)*",
     "final_market_rescaled": "Final market, rescaled *(not knowable in time)*",
     "market_blend": "Ensemble + final market *(diagnostic)*",
     "logistic": "Logistic regression",
-    "gbm": "Gradient-boosted trees",
+    "rank": "Ranking model (Plackett-Luce)",
+    "hierarchical": "Hierarchical Bayesian",
+    "gbm": "LightGBM",
+    "xgboost": "XGBoost",
+    "catboost": "CatBoost",
     "forest": "Random forest",
     "bayes": "Bayesian logit",
     "ensemble": "**Ensemble**",
 }
 
 
-def _name(key: str) -> str:
+def _name(key: str, early: bool = True) -> str:
     kind, _, model = key.partition(":")
-    return (
-        NAMES[key]
-        if not model
-        else f"{NAMES[model]} ({'no market data' if kind == 'fundamental' else 'with morning line'})"
-    )
+    if not model:
+        return NAMES[key]
+    if not early:
+        return NAMES[model]
+    return f"{NAMES[model]} ({'no market data' if kind == 'fundamental' else 'with morning line'})"
+
+
+def _num(x: float | None, form: str = ".1f") -> str:
+    return "n/a" if x is None else format(x, form)
+
+
+def _ci(c: dict) -> str:
+    return "too few races" if c["low"] is None else f"{c['low']:+.4f} to {c['high']:+.4f}"
 
 
 def _verdict(c: dict) -> str:
@@ -43,13 +58,14 @@ def _pct(x: float | None) -> str:
 
 def render(b: Backtest) -> str:
     m, cfg = b.model_metrics, b.config
-    cmp = m["comparisons"]
-    line = cmp["prerace:ensemble vs morning_line_rescaled"]
-    blend = cmp["market_blend vs final_market_rescaled"]
-    adds = "Yes" if blend["high"] < 0 else "No evidence of it"
-    w = cfg["weights"]["market_blend"]
+    cmp, base = m["comparisons"], m["baseline"]
+    early = cfg.get("early_prices", True)
+    line = cmp[f"prerace:ensemble vs {base}"]
+    simple = cmp["prerace:ensemble vs prerace:logistic"]
+    bench = NAMES[base][0].lower() + NAMES[base][1:]
+    final = cfg.get("stage") == "final"
     out = [
-        f"# Validation report: {b.name}",
+        f"# {'Final test' if final else 'Validation report'}: {b.name}",
         "",
         f"> **{NOTICE}**",
         "",
@@ -58,24 +74,39 @@ def render(b: Backtest) -> str:
         "",
         f"- Scored races: {m['races']:,} across {m['track_days']} track-days, {m['from']} to {m['to']}",
         f"- Dataset fingerprint: `{b.dataset_fingerprint[:16]}`",
-        f"- Assumed win takeout: {cfg['takeout']:.0%}",
+        f"- Assumed win takeout where no official payout exists: {cfg['takeout']:.0%}",
+    ]
+    if final:
+        out.append(f"- Look number {cfg['final_look']} at this locked period. Only the first is a clean test.")
+    elif cfg["protocol"].get("final_from"):
+        out.append(f"- Races from {cfg['protocol']['final_from']} are held back for the final test and not used here.")
+    out += [
         "",
         "## Answers",
         "",
-        f"1. **Against the morning line (rescaled): {_verdict(line)}.** Log loss difference {line['diff']:+.4f} "
-        f"per race, 95% interval {line['low']:+.4f} to {line['high']:+.4f}. Negative is better.",
-        f"2. **Against the final market: {_verdict(cmp['prerace:ensemble vs final_market'])}.** Difference "
-        f"{cmp['prerace:ensemble vs final_market']['diff']:+.4f}.",
-        f"3. **Does the model add anything to the final market? {adds}.** "
-        f"Difference {blend['diff']:+.4f} ({blend['low']:+.4f} to {blend['high']:+.4f}). The fitted weight on the "
-        f"model is {w['model']:+.2f} (standard error {w['model_se']:.2f}), against {w['final_market']:.2f} on the "
-        "market.",
+        f"1. **Against the {bench}: {_verdict(line)}.** Log loss difference {line['diff']:+.4f} "
+        f"per race, 95% interval {_ci(line)}. Negative is better.",
+        f"2. **Does the ensemble beat plain logistic regression? {_verdict(simple).capitalize()}.** Difference "
+        f"{simple['diff']:+.4f} ({_ci(simple)}).",
     ]
+    if "market_blend vs final_market_rescaled" in cmp:
+        blend, w = cmp["market_blend vs final_market_rescaled"], cfg["weights"]["market_blend"]
+        market = cmp["prerace:ensemble vs final_market"]
+        adds = "Yes" if blend["high"] < 0 else "No evidence of it"
+        out += [
+            f"3. **Against the final market: {_verdict(market)}.** Difference {market['diff']:+.4f} ({_ci(market)}).",
+            f"4. **Does the model add anything to the final market? {adds}.** "
+            f"Difference {blend['diff']:+.4f} ({_ci(blend)}). The fitted weight on the "
+            f"model is {w['model']:+.2f} (standard error {w['model_se']:.2f}), against {w['final_market']:.2f} on the "
+            "market. Final odds are not known in time to bet.",
+        ]
+    else:
+        out += ["3. **Against the final market:** not tested, no final prices.", "4. **Added value:** not tested."]
     bettable = {k: r for k, r in b.strategies.items() if r["achievable"] and not k.startswith("bench") and r["bets"]}
     winners = [k for k, r in bettable.items() if r["roi_low"] > 0]
-    rois = [r["roi"] for r in bettable.values()]
+    rois = [r["roi"] for r in bettable.values()] or [float("nan")]
     out += [
-        f"4. **Did betting on it make money? {'See table; treat with suspicion' if winners else 'No'}.** Returns "
+        f"5. **Did betting on it make money? {'See table; treat with suspicion' if winners else 'No'}.** Returns "
         f"ranged from {min(rois):+.1%} to {max(rois):+.1%} of stakes.",
         "",
         "## Warnings",
@@ -89,13 +120,41 @@ def render(b: Backtest) -> str:
         "| Model | Log loss | R² vs equal chance | Calibration slope | Calibration error | Top pick wins |",
         "|---|---:|---:|---:|---:|---:|",
     ]
-    for key, r in sorted(m["models"].items(), key=lambda kv: kv[1]["log_loss"]):
+    # Without an early price the two feature sets are the same, so only one is shown.
+    shown = {k: r for k, r in m["models"].items() if early or not k.startswith("fundamental:")}
+    for key, r in sorted(shown.items(), key=lambda kv: kv[1]["log_loss"]):
         slope = "n/a" if key == "equal" else f"{r['calibration_slope']:.2f}"
         out.append(
-            f"| {_name(key)} | {r['log_loss']:.4f} | {r['r2_vs_equal_chance']:.4f} | {slope} | "
+            f"| {_name(key, early)} | {r['log_loss']:.4f} | {r['r2_vs_equal_chance']:.4f} | {slope} | "
             f"{r['calibration_error']:.4f} | {r['top_pick_win_rate']:.1%} |"
         )
     out += [
+        "",
+        f"The predicted finishing order agrees with the real one with a rank correlation of "
+        f"{m['rank_correlation']:.2f} per race (1 is perfect, 0 is chance).",
+        "",
+        "### Is complexity worth it?",
+        "",
+        "Each model against plain logistic regression on the same races and inputs. Seven comparisons are made, so one "
+        "narrow win could be luck.",
+        "",
+        "| Model | Log loss difference | 95% interval | Verdict |",
+        "|---|---:|---|---|",
+        *[
+            f"| {NAMES[k]} | {c['diff']:+.4f} | {_ci(c)} | {_verdict(c)} |"
+            for k, c in sorted(m["vs_logistic"].items(), key=lambda kv: kv[1]["diff"])
+        ],
+        "",
+        "### What the models lean on",
+        "",
+        "| Model | Largest inputs, by share of importance |",
+        "|---|---|",
+        *[
+            f"| {NAMES[k]} | "
+            + ", ".join(f"{LABELS.get(x['feature'], x['feature'])} {x['share']:.0%}" for x in v[:6])
+            + " |"
+            for k, v in cfg["importance"].items()
+        ],
         "",
         "### Calibration of the ensemble",
         "",
@@ -111,7 +170,7 @@ def render(b: Backtest) -> str:
         "",
         "## Paper betting",
         "",
-        f"{cfg['eligible_races']:,} races were at tracks with large enough pools. Median odds are total return per $1.",
+        f"{cfg['eligible_races']:,} races could be bet on. Median odds are total return per 1 staked.",
         "",
         "| Strategy | Bets | Return on stakes | 95% interval | Won | Forecast to win | Median odds, before → final | "
         "Max drawdown | Bets needed for ±5 points |",
@@ -124,44 +183,55 @@ def render(b: Backtest) -> str:
             continue
         out.append(
             f"| {label} | {r['bets']:,} | {r['roi']:+.1%} | {r['roi_low']:+.1%} to {r['roi_high']:+.1%} | "
-            f"{r['win_rate']:.1%} | {r['expected_win_rate']:.1%} | {r['median_decision_odds']:.1f} → "
-            f"{r['median_final_odds']:.1f} | ${r['max_drawdown']:,.0f} | {r['bets_for_5_points']:,} |"
+            f"{r['win_rate']:.1%} | {r['expected_win_rate']:.1%} | {_num(r['median_decision_odds'])} → "
+            f"{_num(r['median_final_odds'])} | {r['max_drawdown']:,.0f} | {r['bets_for_5_points']:,} |"
         )
-    out += [
-        "",
-        "### Return by assumed takeout",
-        "",
-        "| Strategy | 0% | 15% | 17% | 20% | 22% |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
+    if any(r.get("roi_by_takeout") for r in b.strategies.values()):
+        out += [
+            "",
+            "### Return by assumed takeout",
+            "",
+            "| Strategy | 0% | 15% | 17% | 20% | 22% |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
     for k, r in b.strategies.items():
         if t := r.get("roi_by_takeout"):
             out.append(
                 f"| `{k}` | " + " | ".join(_pct(t.get(x)) for x in ("0.00", "0.15", "0.17", "0.20", "0.22")) + " |"
             )
+    if (top := b.strategies.get("top_pick", {})).get("segments"):
+        out += [
+            "",
+            "### Return on the top pick by track, class and distance",
+            "",
+            "| Segment | Value | Bets | Return |",
+            "|---|---|---:|---:|",
+            *[
+                f"| {name} | {r['value']} | {r['bets']:,} | {r['roi']:+.1%}{' (too few)' if r['too_few'] else ''} |"
+                for name, rows in top["segments"].items()
+                for r in rows[:12]
+            ],
+        ]
     out += [
         "",
         "## By segment",
         "",
-        "Ensemble minus rescaled morning line, log loss per race. Many segments are compared at once, so expect a few "
+        f"Ensemble minus {bench}, log loss per race. Many segments are compared at once, so expect a few "
         "to look significant by luck.",
         "",
         "| Segment | Value | Races | Difference | 95% interval |",
         "|---|---|---:|---:|---|",
     ]
     for name, rows in m["segments"].items():
-        if name == "track":
-            continue
-        for r in rows:
-            ci = f"{r['low']:+.4f} to {r['high']:+.4f}" if r["low"] is not None else "too few races"
-            out.append(f"| {name} | {r['value']} | {r['races']:,} | {r['diff']:+.4f} | {ci} |")
+        for r in rows[:12]:
+            out.append(f"| {name} | {r['value']} | {r['races']:,} | {r['diff']:+.4f} | {_ci(r)} |")
     out += [
         "",
-        "## Ensemble weights (last day)",
+        "## Ensemble weights (last block)",
         "",
         *[
             f"- {kind}: " + ", ".join(f"{k} {v:.2f}" for k, v in cfg["weights"][kind].items())
-            for kind in ("fundamental", "prerace")
+            for kind in (("fundamental", "prerace") if early else ("prerace",))
         ],
         f"- Discounts for second and third place: {cfg['gammas'][1]:.2f}, {cfg['gammas'][2]:.2f} (1 would mean the "
         "Harville formula is right)",

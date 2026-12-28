@@ -74,6 +74,12 @@ def exact_place_show(p: np.ndarray, gammas=(1.0, 1.0, 1.0)) -> tuple[np.ndarray,
     return place, np.minimum(place + third, 1.0)
 
 
+def expected_rank(p: np.ndarray) -> np.ndarray:
+    """Average finishing position implied by win chances: i beats j with probability p_i / (p_i + p_j)."""
+    beaten_by = p[None, :] / (p[:, None] + p[None, :])
+    return 0.5 + beaten_by.sum(axis=1)  # the 0.5 counts each runner against itself
+
+
 def fit_gammas(p: np.ndarray, race: np.ndarray, finish: np.ndarray, prior_races: float = 200.0) -> tuple:
     """Estimate the discounts for second and third by maximum likelihood, shrunk lightly towards 1."""
     finish = np.asarray(finish, float)

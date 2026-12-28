@@ -27,13 +27,14 @@ def daily_log_loss(s: Session, run_id: int, at: datetime) -> list[dict]:
         if won.sum() == 0:
             continue
         w = won / won.sum()
-        days[day].append((-(w @ np.log(p / p.sum())), -(w @ np.log(ml / ml.sum()))))
+        line = -(w @ np.log(ml / ml.sum())) if np.isfinite(ml).all() else np.nan
+        days[day].append((-(w @ np.log(p / p.sum())), line))
     return [
         {
             "date": day.isoformat(),
             "races": len(v),
             "model": float(np.mean([a for a, _ in v])),
-            "morning_line": float(np.mean([b for _, b in v])),
+            "morning_line": None if np.isnan([b for _, b in v]).any() else float(np.mean([b for _, b in v])),
         }
         for day, v in sorted(days.items())
     ]

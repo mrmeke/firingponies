@@ -43,7 +43,8 @@ def make(days=16, races_per_day=30, horses=900, seed=1, skill=0.8, noise_market=
                     {
                         "entry_id": entry_id, "race_id": race_id, "horse_id": int(hs[i]) + 1,
                         "jockey_id": int(js[i]) + 1, "trainer_id": None, "sire": None, "horse_name": f"H{hs[i]}",
-                        "track_id": r // 12 + 1, "race_date": (start + pd.Timedelta(days=d)).date(), "post_time": post,
+                        "track_id": r // 12 + 1, "track_name": f"T{r // 12 + 1}",
+                        "race_date": (start + pd.Timedelta(days=d)).date(), "post_time": post,
                         "breed": "thoroughbred", "surface": "dirt", "distance_yards": 1320, "going": None,
                         "class_level": None, "purse": None, "race_status": "official", "post_position": i + 1,
                         "program_number": str(i + 1), "age": 4, "sex": "G", "weight_lbs": weight[i],

@@ -79,6 +79,54 @@ $300 pool is not a test of anything.
 - Six strategies are tested. One looking good by luck is expected; no single winner will be promoted.
 - If the ensemble does not beat the morning line, the report says so.
 
+## Second protocol: Korea and other long histories
+
+**Fixed on 28 December 2026, before any model was run on Korean results.** The first protocol above stays in force
+for the 2019 month.
+
+### Data and periods
+
+Complete Korean fields from August 2021. Thoroughbreds (Seoul, Busan-Gyeongnam, Yeongcheon) are the primary
+analysis. Jeju ponies are a different animal under different rules and are run separately. Incomplete fields never
+enter: the regional winners and top-finisher files are history only.
+
+| Period | Use |
+|---|---|
+| First 150 race days | Training only |
+| Next 120 race days | First out-of-sample forecasts, used to weight the ensemble, not scored |
+| Up to 30 June 2026 | **Development.** Walk-forward results. Any design choice is made here |
+| From 1 July 2026 | **Locked final test.** Scored by `fp final-test`, once, after every choice is made. Each look is counted and printed in the report |
+
+Development runs delete the final period before computing anything, and a test proves that scrambling its results
+changes nothing.
+
+### Refitting
+
+Models are refitted every 40 race days (about a quarter) on everything known before the block. Each horse's,
+jockey's and trainer's record stays current to the decision time of each race. The ensemble is weighted on the
+latest 3,000 out-of-sample races.
+
+### Models
+
+Logistic regression, Bayesian conditional logit, ranking model (Plackett-Luce on the first three), hierarchical
+Bayesian (own effect for each horse, jockey and trainer), LightGBM, XGBoost, CatBoost, random forest, and the
+ensemble of all eight. Settings are fixed in the code and are not searched.
+
+### Questions, in order
+
+1. Does the ensemble beat the best forecast that needs no model? With no early prices, that is each horse's own
+   past win record, rescaled.
+2. Does the ensemble, or any complex model, beat plain logistic regression?
+3. How far is it from the final market?
+4. Does it add anything to the final market?
+
+### What cannot be tested in Korea
+
+KRA publishes confirmed dividends, not prices from before the race. Value betting (`edge_flat`, `edge_kelly`)
+needs a price at decision time, so it is **not run**. Only `top_pick` and `bench_every_runner` are achievable.
+`lookahead_edge` and `bench_final_favourite` use final odds and are labelled not achievable. Bets settle at the
+official win dividend, assuming a stake too small to move the pool.
+
 ## Changes since first commit
 
 All four were made **after** seeing the first real-data results. None changes a model, a feature or a
@@ -96,3 +144,9 @@ betting rule.
 4. **A correction to the expectation above.** `lookahead_edge` was expected to flatter the backtest. It did
    not: it lost more than any honest strategy. Where the model and the final market disagree, the market
    is right.
+
+Made with the second protocol, before its first run:
+
+5. The ensemble went from four models to eight: ranking, hierarchical, XGBoost and
+   CatBoost were added. Random forest uses 120 trees on half samples, for speed.
+6. The 2019 results are rerun with the new ratings as inputs, so they replace the first reports.

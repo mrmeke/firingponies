@@ -6,8 +6,8 @@ from firingponies.features.builder import build
 from firingponies.ml.ensemble import LogPool
 from firingponies.ml.evaluate import calibration_slope, cluster_bootstrap, race_log_loss, score
 from firingponies.ml.groups import Groups
-from firingponies.ml.models import BayesLogit, default_models
-from firingponies.ml.montecarlo import exact_place_show, fit_gammas, simulate_orders, summarise
+from firingponies.ml.models import BayesLogit, Design, HierarchicalBayes, Logistic, RankLogit, default_models
+from firingponies.ml.montecarlo import exact_place_show, expected_rank, fit_gammas, simulate_orders, summarise
 
 
 def races(n_races, beta, seed=0, field=(6, 12)):
@@ -39,7 +39,7 @@ def test_dead_heat_shares_the_win():
 def test_conditional_logit_recovers_known_coefficients():
     beta = np.array([0.8, -0.4, 0.0])
     X, race, won, _ = races(4000, beta)
-    m = BayesLogit().fit(X, race, won, race)
+    m = BayesLogit().fit(Design(X, race, won))
     assert m.coef / m.scale == pytest.approx(beta, abs=0.06)
 
 
@@ -49,12 +49,16 @@ def test_bayesian_intervals_cover_the_truth_at_the_stated_rate():
         rng = np.random.default_rng(seed)
         beta = rng.normal(0, 0.4, 4)
         X, race, won, _ = races(400, beta, seed)
-        m = BayesLogit(draws=400).fit(X, race, won, race)
+        m = BayesLogit(draws=400).fit(Design(X, race, won))
         Xn, rn, _, truth = races(60, beta, seed + 1000)
-        d = m.predict_draws(Xn, rn)
+        d = m.predict_draws(Design(Xn, rn))
         lo, hi = np.quantile(d, [0.05, 0.95], axis=1)
         hits.append(np.mean((truth >= lo) & (truth <= hi)))
     assert 0.80 <= np.mean(hits) <= 0.97  # nominal 0.90
+
+
+def pick(ids, rows):
+    return {k: v[rows] for k, v in ids.items()}
 
 
 @pytest.fixture(scope="module")
@@ -71,12 +75,62 @@ def test_every_model_is_a_distribution_and_beats_equal_chance(model, world):
     df, fs, day = world
     X = fs.X[fs.columns("prerace")].to_numpy()
     race, won = df["race_id"].to_numpy(), df["won"].to_numpy()
-    tr, te = day < 12, day >= 12
-    model.fit(X[tr], race[tr], won[tr], day[tr])
-    p = model.predict(X[te], race[te])
+    tr, te = np.flatnonzero(day < 12), np.flatnonzero(day >= 12)
+    ids = {k: df[f"{k}_id"].fillna(-1).to_numpy(int) for k in ("horse", "jockey", "trainer")}
+    model.fit(Design(X[tr], race[tr], won[tr], day[tr], df["finish_position"].to_numpy(float)[tr], pick(ids, tr)))
+    p = model.predict(Design(X[te], race[te], ids=pick(ids, te)))  # no results are passed, so none can be used
     g = Groups(race[te])
     assert np.all(p > 0) and g.sum(p) == pytest.approx(np.ones(g.count))
     assert race_log_loss(p, race[te], won[te]).mean() < np.log(g.sizes).mean() - 0.05
+
+
+def ranked(n_races, beta, seed):
+    """Whole finishing orders from a Plackett-Luce model."""
+    X, race, _, truth = races(n_races, beta, seed)
+    rng = np.random.default_rng(seed + 1)
+    g, score_ = Groups(race), np.log(truth) + rng.gumbel(size=len(race))
+    finish = np.concatenate(
+        [1 + np.argsort(np.argsort(-score_[a : a + n])) for a, n in zip(g.starts, g.sizes, strict=True)]
+    )
+    return X, race, (finish == 1).astype(float), finish.astype(float), truth
+
+
+def test_ranking_model_learns_more_from_the_same_races_than_winners_alone():
+    beta = np.array([0.6, -0.3, 0.2, 0.0])
+    rank_error, win_error = [], []
+    for seed in range(8):
+        X, race, won, finish, truth = ranked(250, beta, seed)
+        d = Design(X, race, won, finish=finish)
+        rank_error.append(np.mean((RankLogit(1.0).fit(d).predict(d) - truth) ** 2))
+        win_error.append(np.mean((Logistic(1.0).fit(d).predict(d) - truth) ** 2))
+    assert np.mean(rank_error) < np.mean(win_error)
+
+
+def test_hierarchical_model_finds_horse_effects_and_ignores_a_family_that_has_none():
+    rng = np.random.default_rng(3)
+    ability = rng.normal(0, 0.8, 150)
+    horse = np.concatenate([rng.choice(150, 9, replace=False) for _ in range(1500)])
+    race = np.repeat(np.arange(1500), 9)
+    p = Groups(race).softmax(ability[horse])
+    won = np.concatenate([rng.multinomial(1, p[i : i + 9]) for i in range(0, len(p), 9)]).astype(float)
+    ids = {"horse": horse, "jockey": rng.integers(0, 60, len(race))}
+    m = HierarchicalBayes(em_steps=15).fit(Design(rng.normal(size=(len(race), 1)), race, won, ids=ids))
+    assert 0.5 < m.spread["horse"] < 1.0 and m.spread["jockey"] < 0.2
+    effects = m.coef[1 : 1 + len(m.levels["horse"])]
+    assert np.corrcoef(effects, ability[m.levels["horse"]])[0, 1] > 0.9
+    # An unknown horse must still get a probability.
+    q = m.predict(Design(np.zeros((9, 1)), np.zeros(9), ids={"horse": np.arange(9) + 1000, "jockey": np.arange(9)}))
+    assert q.sum() == pytest.approx(1) and q.min() > 0.05
+
+
+def test_expected_rank_adds_up_and_agrees_with_simulation():
+    p = np.array([0.4, 0.3, 0.2, 0.1])
+    r = expected_rank(p)
+    assert r.sum() == pytest.approx(1 + 2 + 3 + 4)
+    order = simulate_orders(p, n=100_000)
+    place = np.argsort(order, axis=1) + 1 if order.shape[1] == 4 else None
+    if place is not None:
+        assert r == pytest.approx(place.mean(axis=0), abs=0.02)
 
 
 def test_ensemble_defaults_to_equal_weights_then_learns():
@@ -146,7 +200,7 @@ def test_scoring_prefers_the_truth():
     base, loss = score(flat, race, won, cluster)
     best, _ = score(truth, race, won, cluster, loss)
     assert base["r2_vs_equal_chance"] == pytest.approx(0)
-    assert best["vs_morning_line"]["high"] < 0
+    assert best["vs_baseline"]["high"] < 0
     assert best["calibration_error"] < 0.01
 
 
