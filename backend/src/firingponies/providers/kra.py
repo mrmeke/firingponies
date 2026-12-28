@@ -187,6 +187,8 @@ class KraProvider(RaceProvider):
     key = "kra"
     name = "Korea Racing Authority open data"
     capabilities = frozenset({Capability.RACES, Capability.RESULTS, Capability.ODDS})
+    # Each update asks every service for a month or two at up to four tracks: about 20 calls each, of 3,000 a day.
+    refresh_minutes = 30
     licence = Licence(
         status=LicenceStatus.ALLOWED,
         summary=(

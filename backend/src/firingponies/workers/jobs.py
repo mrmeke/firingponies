@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 
 import redis
 from sqlalchemy import select
@@ -13,16 +13,29 @@ from ..api.cache import client
 from ..clock import is_replay, now, real_now
 from ..config import get_settings
 from ..db import session_scope
+from ..ingest.backfill import mark
 from ..ingest.quality import run_checks
 from ..ingest.seed import REFERENCE
 from ..ingest.service import _upsert, ingest_races, record_notes
 from ..news.service import ingest_news
-from ..orm import JobRun, Track, WeatherForecast
+from ..orm import Checkpoint, JobRun, Track, WeatherForecast
 from ..providers.base import NewsProvider, RaceProvider, WeatherProvider
+from ..providers.http import PoliteClient
+from ..providers.kra import KraClient, KraProvider
 from ..providers.registry import ADAPTERS, describe_all, get_provider
 from ..risk.ledger import settle_open_bets
 
 log = logging.getLogger(__name__)
+
+
+POLL = "poll"
+KOREA_FROM = date(2024, 1, 1)
+LONGEST = 3 * 3600  # seconds a lock can outlive a worker that died
+
+
+def _updating() -> list[str]:
+    """Active race sources that publish new races. Fixed archives are loaded once by hand."""
+    return [k for k in _active(RaceProvider) if ADAPTERS[k].refresh_minutes is not None]
 
 
 def _active(kind: type) -> list[str]:
@@ -31,13 +44,63 @@ def _active(kind: type) -> list[str]:
 
 
 def ingest_cards() -> str:
-    """Refresh cards, odds, scratches and results around now."""
+    """Refresh cards, odds, scratches and results around now, each source at its own pace."""
     done = []
-    for key in _active(RaceProvider):
+    for key in _updating():
+        every = timedelta(minutes=ADAPTERS[key].refresh_minutes)
         with session_scope() as s:
+            last = s.get(Checkpoint, (key, POLL))
+            if last and real_now() - last.updated_at < every - timedelta(seconds=30):
+                continue
             n = ingest_races(s, get_provider(key), now() - timedelta(days=2), now() + timedelta(days=7))
+            mark(s, key, POLL, "done", n, None)
         done.append(f"{key}: {n} races")
-    return "; ".join(done) or "no race provider is active"
+    if not _updating():
+        return "no race source that publishes updates is active"
+    return "; ".join(done) or "nothing due"
+
+
+def korea_history() -> str:
+    """Fill in Korean months not yet held, and refresh the last two. Stops at the daily limit and resumes tomorrow."""
+    if KraProvider.key not in _updating():
+        return "skipped: the official Korean source is not switched on"
+    from .kra import backfill, load_profiles
+
+    client = KraClient(http=PoliteClient(min_interval=0.4, max_requests=1500))
+    progress = backfill(client, KOREA_FROM)
+    with session_scope() as s:
+        last = s.get(Checkpoint, (KraProvider.key, "profiles"))
+        if not progress.stopped and (last is None or real_now() - last.updated_at > timedelta(days=7)):
+            mark(s, KraProvider.key, "profiles", "done", load_profiles(s, client), None)
+    if progress.failed:
+        raise RuntimeError(str(progress))
+    return str(progress)
+
+
+def rate_runs() -> str:
+    from ..ratings.store import groups, rate
+
+    with session_scope() as s:
+        todo = [g for g in groups(s) if g[0] in _updating()]
+    for g in todo:
+        with session_scope() as s:
+            rate(s, *g, at=real_now())
+    return f"{len(todo)} kinds of racing rated" if todo else "no source that publishes updates is active"
+
+
+def forecast_races() -> str:
+    """Forecast every race with a known field in the next week, for each kind of racing that has been validated."""
+    from ..ml.forecast import forecast, validated
+
+    done = []
+    with session_scope() as s:
+        todo = [v for v in validated(s) if v[0] in _updating()]
+    for v in todo:
+        with session_scope() as s:
+            run = forecast(s, *v)
+            if run is not None:
+                done.append(f"{run.name.split('/', 1)[1]}: {run.config['races']} races")
+    return "; ".join(done) or "no race to forecast"
 
 
 def ingest_news_feeds() -> str:
@@ -78,20 +141,24 @@ def quality() -> str:
         return str(run_checks(s))
 
 
+DAY = 86_400
 # name: (function, seconds between runs)
 JOBS: dict[str, tuple[Callable[[], str], int]] = {
     "ingest_cards": (ingest_cards, 300),
     "ingest_news": (ingest_news_feeds, 600),
     "ingest_weather": (ingest_weather, 3600),
     "settle": (settle, 60),
-    "quality": (quality, 900),
+    "quality": (quality, 3600),
+    "korea_history": (korea_history, DAY),
+    "ratings": (rate_runs, DAY),
+    "forecast": (forecast_races, 3 * 3600),
 }
 
 
 def run_job(name: str) -> str:
     """Run one job under a lock, so a second worker cannot run it at the same time."""
     fn, every = JOBS[name]
-    lock = client().lock(f"fp:lock:{name}", timeout=max(every, 900), blocking=False)
+    lock = client().lock(f"fp:lock:{name}", timeout=min(max(every, 900), LONGEST), blocking=False)
     try:
         if not lock.acquire():
             return "skipped: already running"
@@ -127,8 +194,11 @@ def start() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     log.info("enabled providers: %s", get_settings().enabled or "none")
     scheduler = BlockingScheduler(timezone="UTC")
+    # Heavy work waits, so that a fresh start first fetches today's cards and only then rates and forecasts them.
+    wait = {"korea_history": 2, "ratings": 20, "forecast": 30}
     for name, (_, every) in JOBS.items():
+        first = real_now() + timedelta(minutes=wait.get(name, 0))
         scheduler.add_job(
-            run_job, "interval", args=[name], seconds=every, next_run_time=real_now(), max_instances=1, coalesce=True
+            run_job, "interval", args=[name], seconds=every, next_run_time=first, max_instances=1, coalesce=True
         )
     scheduler.start()

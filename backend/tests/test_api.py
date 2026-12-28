@@ -237,3 +237,18 @@ def test_problems_are_shown_once_per_check_and_source(api, s):
     s.flush()
     rows = api.get("/quality").json()
     assert [(r["check"], r["affected"]) for r in rows] == [("bad", 1), ("gap", 4)]
+
+
+def test_a_forecast_stored_before_the_race_is_shown_ahead_of_a_later_backtest(api, race, s, configure):
+    rid, ids = race
+    for name, p in (("forecast/test", 0.2), ("ensemble/test", 0.1)):
+        run = ModelRun(name=name, dataset_fingerprint="0" * 64, config={"gammas": [1, 1, 1]}, metrics={})
+        s.add(run)
+        s.flush()
+        s.add_all(
+            Prediction(model_run_id=run.id, entry_id=e, as_of=DECISION, p_win=p, components={}, factors=[])
+            for e in ids.values()
+        )
+    s.flush()
+    configure(replay_at=DECISION.isoformat())
+    assert {e["p_win"] for e in api.get(f"/races/{rid}").json()["entries"]} == {0.2}

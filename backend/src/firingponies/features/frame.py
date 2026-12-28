@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pandas as pd
 from sqlalchemy import text
@@ -30,9 +30,11 @@ JOIN horses h ON h.id = e.horse_id
 JOIN tracks t ON t.id = r.track_id
 LEFT JOIN results x ON x.entry_id = e.id
 LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'morning_line'
-    AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) ml ON true
+    AND o.captured_at <= least(r.post_time - make_interval(mins => :lead), CAST(:at AS timestamptz))
+    ORDER BY captured_at DESC LIMIT 1) ml ON true
 LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'indicative'
-    AND o.captured_at <= r.post_time - make_interval(mins => :lead) ORDER BY captured_at DESC LIMIT 1) lv ON true
+    AND o.captured_at <= least(r.post_time - make_interval(mins => :lead), CAST(:at AS timestamptz))
+    ORDER BY captured_at DESC LIMIT 1) lv ON true
 LEFT JOIN LATERAL (SELECT decimal_odds FROM odds_snapshots o WHERE o.entry_id = e.id AND o.kind = 'final'
     ORDER BY captured_at DESC LIMIT 1) fo ON true
 LEFT JOIN pool_snapshots pw ON pw.entry_id = e.id AND pw.pool_type = 'win' AND pw.is_final
@@ -63,7 +65,9 @@ def load_frame(
     breed: str | None = None,
     discipline: str | None = None,
     countries: list[str] | None = None,
+    at: datetime | None = None,
 ) -> pd.DataFrame:
+    """``at`` is the moment of asking. For races still to come, nothing published after it is used."""
     where, args = "", {"provider": provider}
     for name, column, value in (
         ("breed", "r.breed", breed), ("discipline", "r.discipline", discipline), ("countries", "t.country", countries)
@@ -72,12 +76,12 @@ def load_frame(
             where += f" AND CAST({column} AS text) = " + (f"ANY(:{name})" if name == "countries" else f":{name}")
             args[name] = value
     lead = get_settings().decision_minutes_before_post
-    df = pd.read_sql(text(_SQL.format(where=where)), s.connection(), params={"lead": lead, **args})
+    df = pd.read_sql(text(_SQL.format(where=where)), s.connection(), params={"lead": lead, "at": at, **args})
     calls = pd.read_sql(text(_CALLS.format(where=where)), s.connection(), params=args)
     if len(calls):
         runners = df.set_index("entry_id")[["distance_yards", "finish_time_s"]].astype(float)
         df = df.join(summarise_calls(calls, runners), on="entry_id")
-    return prepare(df, lead)
+    return prepare(df, lead, at)
 
 
 # A column that is entirely NULL arrives as objects, so numeric columns are coerced explicitly.
@@ -89,7 +93,7 @@ _NUMERIC = (
 ).split()
 
 
-def prepare(df: pd.DataFrame, lead_minutes: int) -> pd.DataFrame:
+def prepare(df: pd.DataFrame, lead_minutes: int, at: datetime | None = None) -> pd.DataFrame:
     df = df.copy()
     for c in (*_NUMERIC, "race_class", "track_name", "country", "pool_reach"):
         if c not in df:
@@ -99,6 +103,8 @@ def prepare(df: pd.DataFrame, lead_minutes: int) -> pd.DataFrame:
     for c in ("post_time", "result_known_at", "scratched_at", "known_at"):
         df[c] = pd.to_datetime(df[c], utc=True)
     df["decision_time"] = df["post_time"] - timedelta(minutes=lead_minutes)
+    if at is not None:
+        df["decision_time"] = df["decision_time"].clip(upper=pd.Timestamp(at))
     # Gone before we decide: never part of the field. Gone after: we would have bet, then been refunded.
     df = df[~(df["scratched_at"].notna() & (df["scratched_at"] <= df["decision_time"]))].copy()
     df["late_scratch"] = df["scratched_at"].notna()

@@ -47,6 +47,7 @@ def _blank_to_none(value):
 class CsvBundleProvider(RaceProvider):
     key = "csv_bundle"
     name = "CSV bundle (your licensed data)"
+    refresh_minutes = 5
     capabilities = frozenset({Capability.RACES, Capability.RESULTS, Capability.ODDS})
     licence = Licence(
         status=LicenceStatus.CAUTION,

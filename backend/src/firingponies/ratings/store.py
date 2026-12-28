@@ -7,7 +7,7 @@ performance figures and the last weeks of pre-race ratings. The full history goe
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -108,8 +108,11 @@ def _store_ratings(s: Session, df: pd.DataFrame, r: Ratings, provider: str) -> i
     return n
 
 
-def rate(s: Session, provider: str, breed: str, discipline: str, folder: Path | None = None) -> dict:
-    df = load_frame(s, provider, breed, discipline)
+def rate(
+    s: Session, provider: str, breed: str, discipline: str, folder: Path | None = None, at: datetime | None = None
+) -> dict:
+    """``at`` is the time now. Runners in races still to come are rated on what is known by then."""
+    df = load_frame(s, provider, breed, discipline, at=at)
     r = compute(df)
     if folder is not None:
         folder.mkdir(parents=True, exist_ok=True)

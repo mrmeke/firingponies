@@ -245,6 +245,9 @@ class Provider(ABC):
 
 
 class RaceProvider(Provider):
+    # Minutes between updates by the worker. None means a fixed archive that is loaded once, by hand.
+    refresh_minutes: int | None = None
+
     @abstractmethod
     def fetch_races(self, since: datetime | None = None, until: datetime | None = None) -> Iterable[RaceRecord]:
         """Yield races whose post time falls in [since, until)."""

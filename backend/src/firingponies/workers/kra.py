@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..clock import real_now
+from ..ingest.backfill import Progress, run
 from ..ingest.service import _upsert, ingest_races
 from ..orm import DataQualityIssue, Entry, Horse, OddsKind, OddsSnapshot, Race, Result, Track
-from ..providers.kra import KraClient, KraProvider, cross_check_rows, horse_profiles
+from ..providers.kra import KraClient, KraProvider, cross_check_rows, horse_profiles, months
 from ..providers.kra_format import KST
 
 
@@ -21,6 +23,20 @@ def load_month(s: Session, client: KraClient, part: str, extras: bool = True) ->
     start = datetime(y, m, 1, tzinfo=KST)
     end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=KST)
     return ingest_races(s, KraProvider(client, meets=[int(meet)], extras=extras), start, end)
+
+
+def backfill(
+    client: KraClient,
+    first: date,
+    last: date | None = None,
+    meets: Iterable[int] = (1, 2, 3, 4),
+    extras: bool = True,
+) -> Progress:
+    """Month by month, newest first, so a run cut short by the daily limit still leaves the most useful months."""
+    today = real_now().astimezone(KST).date()
+    slices = [f"{m}:{x}" for m in reversed(months(first, last or today)) for x in meets]
+    recent = months((today.replace(day=1) - timedelta(days=1)).replace(day=1), today)
+    return run(KraProvider.key, slices, lambda s, p: load_month(s, client, p, extras), redo=lambda p: p[:6] in recent)
 
 
 def load_profiles(s: Session, client: KraClient) -> int:

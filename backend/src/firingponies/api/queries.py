@@ -202,11 +202,15 @@ def _gone(e: Entry, t: datetime) -> bool:
     return e.status is EntryStatus.SCRATCHED and (e.scratched_at is None or e.scratched_at <= t)
 
 
-def latest_run_for(s: Session, race_id: int) -> int | None:
+def latest_run_for(s: Session, race_id: int, at: datetime) -> int | None:
+    """The run to show: public by now, and a forecast stored before the race ahead of a later backtest of it."""
     return s.scalar(
-        select(func.max(Prediction.model_run_id))
+        select(Prediction.model_run_id)
         .join(Entry, Entry.id == Prediction.entry_id)
+        .join(ModelRun, ModelRun.id == Prediction.model_run_id)
         .where(Entry.race_id == race_id)
+        .order_by((Prediction.as_of <= at).desc(), ModelRun.name.like("forecast/%").desc(), ModelRun.id.desc())
+        .limit(1)
     )
 
 
@@ -243,7 +247,7 @@ def race_detail(s: Session, race_id: int) -> dict | None:
             )
         )
     }
-    run_id = latest_run_for(s, race_id)
+    run_id = latest_run_for(s, race_id, t)
     preds = (
         {
             p.entry_id: p

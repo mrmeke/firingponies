@@ -32,7 +32,7 @@ class Progress:
         return text + (f". Stopped early: {self.stopped}. Run again to resume." if self.stopped else "")
 
 
-def _mark(s, provider: str, partition: str, status: str, records: int, detail: str | None) -> None:
+def mark(s, provider: str, partition: str, status: str, records: int, detail: str | None) -> None:
     row = {
         "provider": provider, "partition": partition, "status": status, "records": records,
         "attempts": 1, "detail": detail, "updated_at": real_now(),
@@ -76,7 +76,7 @@ def run(
         try:
             with scope() as s:
                 n = work(s, p)
-                _mark(s, provider, p, "done" if n else "empty", n, None)
+                mark(s, provider, p, "done" if n else "empty", n, None)
         except QuotaExhausted as exc:
             out.stopped = str(exc)
             break
@@ -84,7 +84,7 @@ def run(
             detail = redact(f"{type(exc).__name__}: {exc}")[:1000]
             log.error("%s %s failed: %s", provider, p, detail)
             with scope() as s:
-                _mark(s, provider, p, "failed", 0, detail)
+                mark(s, provider, p, "failed", 0, detail)
             out.failed.append(p)
             in_a_row += 1
             if in_a_row >= give_up_after:

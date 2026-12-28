@@ -89,6 +89,7 @@ def sources(out: Annotated[Path | None, typer.Option(help="Also write the regist
 @app.command("ratings")
 def ratings(provider: str | None = None, files: bool = True) -> None:
     """Rate every run held. Recent ratings go to the database, the full history to Parquet files."""
+    from .clock import real_now
     from .config import get_settings
     from .db import session_scope
     from .ratings.store import groups, rate
@@ -98,7 +99,7 @@ def ratings(provider: str | None = None, files: bool = True) -> None:
         todo = [g for g in groups(s) if provider in (None, g[0])]
     for g in todo:
         with session_scope() as s:
-            n = rate(s, *g, folder)
+            n = rate(s, *g, folder, at=real_now())
         typer.echo(f"{'/'.join(g)}: " + ", ".join(f"{v:,} {k.replace('_', ' ')}" for k, v in n.items()))
 
 
@@ -200,27 +201,20 @@ def kra_backfill(
     """Download Korean history month by month. Safe to stop and rerun: finished months are skipped."""
     from datetime import date
 
-    from .clock import real_now
     from .db import session_scope
-    from .ingest.backfill import run
     from .ingest.quality import run_checks
     from .ingest.service import counts
     from .providers.http import PoliteClient
-    from .providers.kra import KraClient, MissingKey, months
-    from .workers.kra import load_month
+    from .providers.kra import KraClient, MissingKey
+    from .workers.kra import backfill
 
     try:
         client = KraClient(http=PoliteClient(min_interval=0.4, max_requests=max_requests))
     except MissingKey as exc:
         typer.echo(str(exc))
         raise typer.Exit(2) from None
-    today = real_now().date()
-    first = date.fromisoformat(f"{start}-01")
-    last = date.fromisoformat(f"{end}-01") if end else today
-    # Newest first, so a run cut short by the daily limit still leaves the most useful months.
-    slices = [f"{m}:{int(x)}" for m in reversed(months(first, last)) for x in meets.split(",")]
-    recent = months(date(today.year - (today.month == 1), (today.month - 2) % 12 + 1, 1), today)
-    done = run("kra", slices, lambda s, p: load_month(s, client, p, extras), redo=lambda p: p[:6] in recent)
+    last = date.fromisoformat(f"{end}-01") if end else None
+    done = backfill(client, date.fromisoformat(f"{start}-01"), last, [int(x) for x in meets.split(",")], extras)
     typer.echo(str(done))
     with session_scope() as s:
         issues, stored = run_checks(s), counts(s)
@@ -353,6 +347,28 @@ def _validate(breed, provider, takeout, final, discipline, country) -> None:
         model, bt = run(s, breed, provider, takeout, final=final, discipline=discipline, countries=countries)
         lines = [f"Model run {model.id}, backtest {bt.id}: {bt.name}", *(f"  warning: {w}" for w in bt.warnings)]
     typer.echo("\n".join([*lines, NOTICE]))
+
+
+@app.command()
+def forecast(
+    breed: str = "thoroughbred",
+    provider: str = "kra",
+    discipline: str | None = None,
+    country: Annotated[str | None, typer.Option(help="Three-letter codes, comma separated")] = None,
+    days: int = 7,
+) -> None:
+    """Forecast races still to be run, with models refitted on every result so far. Needs a validate run first."""
+    from .db import session_scope
+    from .ml.forecast import NotValidated
+    from .ml.forecast import forecast as make
+
+    try:
+        with session_scope() as s:
+            run = make(s, provider, breed, discipline, country.split(",") if country else None, days)
+            said = f"{run.config['races']} races forecast (model run {run.id})." if run else "No race to forecast."
+    except NotValidated as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"{said}\n{NOTICE}")
 
 
 @app.command()
