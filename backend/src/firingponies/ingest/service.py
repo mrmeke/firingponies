@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from itertools import batched
 
 from sqlalchemy import delete, func, select
@@ -31,7 +32,7 @@ from ..orm import (
     Sectional,
     Track,
 )
-from ..providers.base import Provider, RaceProvider, RaceRecord
+from ..providers.base import Provider, RaceProvider, RaceRecord, RunnerRecord
 from . import raw
 
 TRACKED_FIELDS = (
@@ -143,6 +144,13 @@ def ingest_races(s: Session, provider: RaceProvider, since=None, until=None, bat
     return total
 
 
+def _known(x: RaceRecord | RunnerRecord, held: datetime) -> dict:
+    """A card in hand is known now, even if the usual publication time assumed for it is still to come."""
+    if x.known_at_imputed and x.known_at > held:
+        return {"known_at": held, "known_at_imputed": False}
+    return {"known_at": x.known_at, "known_at_imputed": x.known_at_imputed}
+
+
 def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -> None:
     tracks = _unique(
         (
@@ -220,6 +228,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
         )
     }
 
+    held = real_now()
     race_rows = [
         {
             "provider": key,
@@ -248,8 +257,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
             "pool_reach": r.pool_reach,
             "source_url": r.source_url,
             "status": r.status,
-            "known_at": r.known_at,
-            "known_at_imputed": r.known_at_imputed,
+            **_known(r, held),
         }
         for r in races
     ]
@@ -277,8 +285,7 @@ def _write_batch(s: Session, key: str, races: list[RaceRecord], identity: str) -
             "equipment": h.equipment,
             "status": EntryStatus.SCRATCHED if h.scratched_at else EntryStatus.ENTERED,
             "scratched_at": h.scratched_at,
-            "known_at": h.known_at,
-            "known_at_imputed": h.known_at_imputed,
+            **_known(h, held),
         }
         for r in races
         for h in r.runners

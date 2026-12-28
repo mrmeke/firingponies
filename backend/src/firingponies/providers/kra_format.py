@@ -318,6 +318,8 @@ def _race(key, rows, card, info, gate, paid, url) -> RaceRecord | None:
 
     # The official number of runners is sometimes left at the number declared.
     dusu, started = whole(head.get("dusu")), sum(h.scratched_at is None for h in runners)
+    # Before the race, a card is complete when it lists every horse declared.
+    whole_card = dusu == len(runners)
     if dusu == len(runners):
         dusu = started
     name, level, prefix = race_class(head.get("rank"))
@@ -340,7 +342,7 @@ def _race(key, rows, card, info, gate, paid, url) -> RaceRecord | None:
         actual_start=datetime.combine(day, actual, KST).astimezone(UTC) if actual else None,
         breed={"제": "jeju pony", "한": "halla horse"}.get(prefix, "jeju pony" if pony else "thoroughbred"),
         discipline=Discipline.PONY if pony else Discipline.THOROUGHBRED,
-        coverage=Coverage.COMPLETE if rows else Coverage.UNVERIFIED,
+        coverage=Coverage.COMPLETE if rows or whole_card else Coverage.UNVERIFIED,
         official_starters=dusu,
         surface="dirt",  # every Korean track races on sand
         distance_yards=round(metres * YARDS) if metres else None,

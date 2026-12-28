@@ -5,13 +5,14 @@ needs a key, which was not available when this was written.
 """
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 from sqlalchemy import func, select
 
+from firingponies.clock import real_now
 from firingponies.config import get_settings
 from firingponies.features.builder import FORBIDDEN
 from firingponies.ingest.service import ingest_races
@@ -20,6 +21,7 @@ from firingponies.providers.base import RaceProvider
 from firingponies.providers.http import PoliteClient, QuotaExhausted, SourceError
 from firingponies.providers.kra import OPERATIONS, KraClient, KraProvider, MissingKey, months, parse
 from firingponies.providers.kra_format import (
+    KST,
     body_weight,
     build_races,
     clock,
@@ -272,3 +274,21 @@ def test_the_window_is_respected():
     start = datetime(day.year, day.month, day.day, tzinfo=UTC)
     assert len(list(p.fetch_races(start, start.replace(hour=23)))) == 1
     assert list(p.fetch_races(start.replace(hour=23), start.replace(hour=23, minute=30))) == []
+
+
+def test_a_card_for_next_week_is_a_complete_field_and_known_as_soon_as_it_arrives(s):
+    ahead = real_now().astimezone(KST).date() + timedelta(days=5)
+    cards = [{**r, "rcDate": int(f"{ahead:%Y%m%d}")} for r in ROWS["cards"] if r["meet"] == "부산경남"]
+
+    def cards_only(request):
+        op = OPERATIONS["cards"].path
+        rows = cards if request.url.path.endswith(op) and request.url.params["rc_month"] == f"{ahead:%Y%m}" else []
+        return httpx.Response(200, json=envelope(rows))
+
+    ingest_races(s, KraProvider(kra(cards_only), meets=[3]), real_now(), real_now() + timedelta(days=7))
+    race = s.scalars(select(Race).where(Race.provider == "kra")).one()
+    assert race.status is RaceStatus.SCHEDULED and race.coverage is Coverage.COMPLETE
+    assert race.known_at <= real_now() and not race.known_at_imputed
+    # This real card still lists nine horses after one was withdrawn, and says eight run without saying which.
+    unclear = build_races([], [r for r in ROWS["cards"] if r["meet"] == "서울"])[0]
+    assert len(unclear.runners) == 9 and unclear.coverage is Coverage.UNVERIFIED
