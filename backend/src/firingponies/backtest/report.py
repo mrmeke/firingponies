@@ -111,10 +111,15 @@ def render(b: Backtest) -> str:
         out += ["3. **Against the final market:** not tested, no final prices.", "4. **Added value:** not tested."]
     bettable = {k: r for k, r in b.strategies.items() if r["achievable"] and not k.startswith("bench") and r["bets"]}
     winners = [k for k, r in bettable.items() if r["roi_low"] > 0]
-    rois = [r["roi"] for r in bettable.values()] or [float("nan")]
+    rois = sorted(r["roi"] for r in bettable.values())
+    if len(rois) > 1:
+        returns = f"Returns ranged from {rois[0]:+.1%} to {rois[-1]:+.1%} of stakes."
+    elif rois:
+        returns = f"The one strategy that could be tested returned {rois[0]:+.1%} of stakes."
+    else:
+        returns = "No strategy could be tested."
     out += [
-        f"5. **Did betting on it make money? {'See table; treat with suspicion' if winners else 'No'}.** Returns "
-        f"ranged from {min(rois):+.1%} to {max(rois):+.1%} of stakes.",
+        f"5. **Did betting on it make money? {'See table; treat with suspicion' if winners else 'No'}.** {returns}",
         "",
         "## Warnings",
         "",

@@ -134,7 +134,8 @@ def render(s: Session) -> str:
     ]
     rows = []
     for track in US_TRACKS:
-        names = [track.lower().removesuffix(" park"), track.lower(), ALSO.get(track, track.lower())]
+        plain = track.lower().removesuffix(" park")
+        names = [plain, f"{plain} park", ALSO.get(track, plain)]
         n, runners, lo, hi, part = s.execute(
             text(
                 f"""SELECT count(DISTINCT r.id) FILTER (WHERE {DONE}), count(e.id) FILTER (WHERE {DONE}),

@@ -3,15 +3,16 @@
 ```mermaid
 flowchart LR
   subgraph Sources
-    A[Licensed race feeds]
+    A[Korean racing API]
     B[NWS weather]
     C[RSS news]
-    D[CSV bundle / research data]
+    D[Archives and your own files]
   end
   subgraph Python
     P[Provider adapters + licence gate]
     I[Ingestion: validate, upsert, quality checks]
     W[Scheduled worker]
+    T[Ratings: speed, pace, class, form]
     F[As-of features]
     M[Models, calibration, Monte Carlo]
     B2[Backtester]
@@ -20,7 +21,9 @@ flowchart LR
   end
   A & B & C & D --> P --> I --> PG[(PostgreSQL)]
   W --> P
-  PG --> F --> M --> PG
+  P --> RAW[(Raw files, never edited)]
+  PG --> T --> F --> M --> PG
+  PG --> X[CSV, Parquet and DuckDB exports]
   M --> B2 --> PG
   PG --> API
   R <--> PG
@@ -52,11 +55,22 @@ There is no wagering-account integration to switch on by accident.
 **6. Race-level probability.** Models output a distribution over the runners in a race that sums to one,
 not independent per-horse scores.
 
+**7. A field is complete only if it can be shown to be.** Every source must say whether it lists every starter, and the claim
+is checked against the official number of runners. Only complete races can train a model or settle a backtest.
+
+**8. Kinds of racing never mix.** Thoroughbred, harness, jumps, pony, quarter horse and Arabian races are rated, modelled and
+tested apart.
+
+**9. Forecasts are frozen.** A forecast is stored with the time it was made and never changed. The race page shows the last one
+made before the start, ahead of any later backtest of the same race.
+
 ## Schema
 
 ```mermaid
 erDiagram
-  tracks ||--o{ races : hosts
+  tracks ||--o{ meetings : holds
+  meetings ||--o{ races : includes
+  tracks ||--o{ track_variants : "measured on"
   tracks ||--o{ takeout_schedules : charges
   races ||--o{ entries : has
   horses ||--o{ entries : runs
@@ -67,6 +81,8 @@ erDiagram
   entries ||--o{ sectionals : timed
   races ||--o{ entry_changes : "scratches, equipment"
   races ||--o{ payouts : pays
+  races ||--o{ pool_totals : "bet into"
+  entries ||--o{ own_ratings : rated
   horses ||--o{ workouts : trains
   news_items ||--o{ news_claims : asserts
   model_runs ||--o{ predictions : makes
@@ -77,9 +93,9 @@ erDiagram
   paper_accounts ||--o{ cooling_off_periods : pauses
 ```
 
-Also: `weather_forecasts`, `raw_documents` (hash of every payload ingested), `data_quality_issues`,
-`job_runs`, and `audit_log`, which is hash-chained and protected by a trigger that rejects updates and
-deletes.
+Also: `data_sources` (the register), `reference_results` (races too incomplete to store as races), `weather_forecasts`,
+`checkpoints` (how far each download got), `data_quality_issues`, `job_runs`, and two tables whose rows the database refuses to
+change or delete: `raw_documents` and the sealed `audit_log`. Every column is in the [data dictionary](13-data-dictionary.md).
 
 Source of truth: `backend/src/firingponies/orm.py` and the Alembic migrations.
 

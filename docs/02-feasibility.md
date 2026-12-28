@@ -4,16 +4,15 @@
 
 | Question | Answer |
 |---|---|
-| Can the platform be built? | Yes. Nothing in it is technically hard at this scale (roughly 35–45k US races a year fits one Postgres instance; this figure is an estimate). |
-| Can it run live on US racing today at no cost? | **No.** Entries, past performances and live odds for US tracks are proprietary. No free, authorised live source was found. |
-| What does live operation need? | One licensed feed for entries, results and scratches, and a separate one for tote odds. |
+| Can the platform be built? | Yes, and it has been. 178,000 races and 1.9 million runners fit in one Postgres database. |
+| Can it run live today at no cost? | **In South Korea, yes**, once you register a free key: cards, results and dividends, but no odds before the race. **In the US, no.** Entries, past performances and live odds are proprietary, and no free, authorised live source was found. |
+| What does live US operation need? | One licensed feed for entries, results and scratches, and a separate one for tote odds. |
 | Is a profitable betting edge likely? | **Assume not.** See below. |
 
 ## Data is the binding constraint
 
-Everything that distinguishes a good handicapping model (speed figures, sectionals, workouts, pedigree,
-jockey and trainer history) sits behind licences. Without them a model is mostly re-reading the
-morning line. The order of value for money:
+For US racing, everything that separates a good model from the morning line (speed figures, sectionals, workouts, pedigree,
+jockey and trainer history) sits behind licences. Order of value for money:
 
 1. Register for Equibase's free 2023 dataset. One full year, charts and past performances. Confirm its terms.
 2. Ask The Racing API about North American history depth, scratches, storage rights and price.

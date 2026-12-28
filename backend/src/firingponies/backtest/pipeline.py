@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..features.frame import fingerprint, load_frame, thin_market
 from ..market.pools import PoolRules
-from ..orm import Backtest, BacktestBet, ModelRun, PoolType, Prediction
+from ..orm import Backtest, BacktestBet, Entry, ModelRun, PoolType, Prediction, Race
 from . import simulator, walkforward
 
 MIN_RACES = 30
@@ -116,7 +116,7 @@ def validate(
         config=_clean({**config, "model_run_id": run.id, "takeout": takeout, "eligible_races": sim["eligible_races"]}),
         model_metrics=_clean(w.metrics),
         strategies=_clean(sim["strategies"]),
-        warnings=_warnings(df, w, sim, look if final else 0),
+        warnings=_warnings(df, w, sim, look if final else 0, _withdrawn(s, provider, breed)),
     )
     s.add(bt)
     s.flush()
@@ -124,7 +124,19 @@ def validate(
     return run, bt
 
 
-def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int) -> list[str]:
+NO_SCRATCHES = "No scratches recorded. The field shown is the final field, which slightly flatters every model."
+SCRATCH_TIMES = (
+    "Withdrawals are recorded without their real time and count as known an hour before the race. Any later one is "
+    "treated as known too early, which slightly flatters every model."
+)
+
+
+def _withdrawn(s: Session, provider: str | None, breed: str) -> int:
+    q = select(func.count(Entry.id)).join(Entry.race).where(Entry.scratched_at.is_not(None), Race.breed == breed)
+    return s.scalar(q.where(Race.provider == provider) if provider else q)
+
+
+def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int, withdrawn: int) -> list[str]:
     out = []
     if look > 1:
         out.append(f"This is look number {look} at the final test period. Only the first is a clean test.")
@@ -157,8 +169,10 @@ def _warnings(df: pd.DataFrame, w: walkforward.WalkForward, sim: dict, look: int
         )
     if df["jockey_id"].isna().all():
         out.append("No jockeys, trainers or race times. The fundamental model is missing its most useful inputs.")
-    if not df["scratched_at"].notna().any():
-        out.append("No scratches recorded. The field shown is the final field, which slightly flatters every model.")
+    if not withdrawn:
+        out.append(NO_SCRATCHES)
+    elif not df["scratched_at"].notna().any():
+        out.append(SCRATCH_TIMES)
     if df["post_time"].min() > pd.Timestamp("1900-01-01", tz="UTC") and df["horse_id"].nunique() == len(df):
         out.append("No horse appears twice, so there is no form to learn from.")
     for name, r in sim["strategies"].items():
